@@ -204,6 +204,27 @@
       "when": 1794000000000,
       "tag": "0028_message-batches",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1794100000000,
+      "tag": "0029_work-details",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1794200000000,
+      "tag": "0030_payment-reminders",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1794300000000,
+      "tag": "0031_overall-discount",
+      "breakpoints": true
     }
   ]
 }

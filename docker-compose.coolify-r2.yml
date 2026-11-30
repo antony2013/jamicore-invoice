@@ -1,0 +1,72 @@
+# JamiCore Invoice — Coolify stack with Cloudflare R2 (no MinIO).
+#
+# Coolify: Docker Compose resource, compose file = docker-compose.coolify-r2.yml
+# Only two long-running services: postgres + web. R2 provides object storage.
+#
+# Required Coolify environment variables:
+#   POSTGRES_DB           invoice_db
+#   POSTGRES_USER         postgres
+#   POSTGRES_PASSWORD     strong random
+#   JWT_SECRET            openssl rand -hex 32
+#   NEXTAUTH_SECRET       openssl rand -hex 32
+#   APP_URL               https://ac.jamicore.com      (no trailing slash)
+#   S3_ENDPOINT           https://<account-id>.r2.cloudflarestorage.com
+#   S3_BUCKET_NAME        invoice-uploads
+#   AWS_ACCESS_KEY_ID     R2 API token access key ID
+#   AWS_SECRET_ACCESS_KEY R2 API token secret
+#   CRON_SECRET           openssl rand -hex 32
+# Optional:
+#   S3_ACCESS_KEY         secret key for the mobile app
+#   ENFORCE_MAKER_CHECKER=false
+#   JOB_NUMBER_TZ=Asia/Colombo
+
+services:
+  postgres:
+    image: "postgres:16-alpine"
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-invoice_db}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD missing}
+    volumes:
+      - jamicore-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-invoice_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      # CSP is baked from S3_ENDPOINT at build time — use the same origin the
+      # presigned R2 URLs will have (R2 S3 endpoint or its public custom domain).
+      args:
+        - S3_ENDPOINT=${S3_ENDPOINT:?S3_ENDPOINT missing}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-invoice_db}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET missing}
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET:?NEXTAUTH_SECRET missing}
+      - NEXTAUTH_URL=${APP_URL:?APP_URL missing}
+      - CRON_SECRET=${CRON_SECRET:?CRON_SECRET missing}
+      - AWS_REGION=auto
+      - S3_ENDPOINT=${S3_ENDPOINT}
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:-invoice-uploads}
+      - S3_FORCE_PATH_STYLE=true
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:?AWS_ACCESS_KEY_ID missing}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY missing}
+      - ENFORCE_MAKER_CHECKER=${ENFORCE_MAKER_CHECKER:-false}
+      - ENFORCE_MAKER_CHECKER_ADMIN_EXEMPT=${ENFORCE_MAKER_CHECKER_ADMIN_EXEMPT:-false}
+      - JOB_NUMBER_TZ=${JOB_NUMBER_TZ:-Asia/Colombo}
+      - SEED_ADMIN_EMAIL=
+      - SEED_STAFF_EMAIL=
+      - SEED_ADMIN_PASSWORD=
+      - SEED_STAFF_PASSWORD=
+      - ALLOW_SEED=
+    restart: unless-stopped
+
+volumes:
+  jamicore-pgdata:
