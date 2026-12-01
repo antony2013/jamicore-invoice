@@ -210,3 +210,11 @@ after the archive file is written. For large installs, still plan monthly
 RANGE partitioning on `at` plus moving detached partitions to cold storage.
 Until then, watch table size (`pg_total_relation_size('audit_log')`) as part
 of ops.
+
+### Production (Coolify, external Postgres + Cloudflare R2)
+Use `docker-compose.coolify-r2-external-pg.yml` as the Compose resource. Set
+`DATABASE_URL`, `S3_ENDPOINT` (R2 S3 API endpoint), R2 credentials,
+`CRON_SECRET`, `JWT_SECRET` and `NEXTAUTH_SECRET` in Coolify. The web container
+joins the external Postgres network (`coolify`). Auto-deploy is webhook based;
+the post-deployment command runs `cd /app && node scripts/migrate.mjs` inside
+the web service container.
