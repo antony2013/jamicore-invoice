@@ -48,3 +48,13 @@ services:
       - SEED_STAFF_PASSWORD=
       - ALLOW_SEED=
     restart: unless-stopped
+    # The external Postgres lives on Coolify's shared network. Join it so its
+    # container name resolves from this stack after every redeploy.
+    networks:
+      - default
+      - coolify
+
+networks:
+  default: {}
+  coolify:
+    external: true
