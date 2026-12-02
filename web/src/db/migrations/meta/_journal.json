@@ -225,6 +225,13 @@
       "when": 1794300000000,
       "tag": "0031_overall-discount",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1794400000000,
+      "tag": "0032_overall-discount-amount",
+      "breakpoints": true
     }
   ]
 }

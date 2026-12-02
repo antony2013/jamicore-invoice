@@ -23,6 +23,7 @@ const createRecordSchema = z.object({
   rate: z.coerce.number().min(0).max(999_999_999).optional(),
   discountPercent: z.coerce.number().min(0).max(100).optional(),
   overallDiscountPercent: z.coerce.number().min(0).max(100).optional(),
+  overallDiscountAmount: z.coerce.number().min(0).max(999_999_999).optional(),
   taxPercent: z.coerce.number().min(0).max(100).optional(),
 });
 
@@ -85,6 +86,7 @@ export async function POST(request: Request) {
       rate,
       discountPercent,
       overallDiscountPercent,
+      overallDiscountAmount,
       taxPercent,
     } = result.data;
     const client = await db.query.clients.findFirst({
@@ -112,6 +114,7 @@ export async function POST(request: Request) {
           rate: String(rate ?? 0),
           discountPercent: String(discountPercent ?? 0),
           overallDiscountPercent: String(overallDiscountPercent ?? 0),
+          overallDiscountAmount: String(overallDiscountAmount ?? 0),
           taxPercent: String(taxPercent ?? 0),
           createdById: me.id,
         })

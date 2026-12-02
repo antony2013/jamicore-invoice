@@ -1,16 +1,19 @@
 "use client";
 import { shortInvoiceId } from "@/lib/utils";
 
-import { use, useEffect, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  BellRing,
   Building2,
   ChevronDown,
   FileBarChart,
   FileText,
   MessageSquare,
+  Pencil,
   Plus,
+  Send,
   Settings2,
   Store,
   Trash2,
@@ -19,13 +22,8 @@ import AppShell from "@/components/AppShell";
 import CustomCycleInput from "@/components/CustomCycleInput";
 import PaymentTermDialog from "@/components/PaymentTermDialog";
 import WorkDetailsDrawer from "@/components/WorkDetailsDrawer";
-import {
-  CLIENT_RECORD_STATUSES,
-  CLIENT_RECORD_STATUS_LABELS,
-  CLIENT_RECORD_TYPES,
-  CLIENT_RECORD_TYPE_LABELS,
-  CLIENT_RECORD_TYPE_PLURALS,
-} from "@/lib/client-records";
+import { CLIENT_RECORD_STATUSES, CLIENT_RECORD_STATUS_LABELS } from "@/lib/client-records";
+import { computeDueDate } from "@/lib/payment-due";
 import {
   BILLING_TYPE_LABELS,
   BUSINESS_TYPE_LABELS,
@@ -47,6 +45,7 @@ import {
 
 // Invoice statuses that still count as a running job for an outlet.
 const RUNNING_STATUSES = new Set<string>(["uploaded", "assigned", "in_review", "needs_info"]);
+const WORK_CATEGORIES = ["Accounting", "Design", "Development", "Consulting", "Other"];
 
 /** Client money is booked in KWD with three decimals. */
 function formatMoney(value: number) {
@@ -105,39 +104,73 @@ export default function AdminClientDetailPage({
   const [paymentTermName, setPaymentTermName] = useState("");
   const [paymentTermDialogOpen, setPaymentTermDialogOpen] = useState(false);
   const [records, setRecords] = useState<any[]>([]);
-  const [recordTypeFilter, setRecordTypeFilter] = useState<string>("service");
-  const [showWorkDrawer, setShowWorkDrawer] = useState(false);
-  const [showRecordForm, setShowRecordForm] = useState(false);
   const [recordError, setRecordError] = useState<string | null>(null);
-  const [savingRecord, setSavingRecord] = useState(false);
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
-  const [recordDraft, setRecordDraft] = useState({
+  const [showWorkDrawer, setShowWorkDrawer] = useState(false);
+
+  // Client Records doubles as the old Payment page: work details, payments,
+  // notifications and the automatic reminder all live in this one section.
+  const [showPaymentForm, setShowPaymentForm] = useState(false);
+  const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [payDraft, setPayDraft] = useState({
     title: "",
     amount: "0",
     recordDate: "",
-    status: "pending",
-    assignedTo: "",
-    description: "",
+    status: "paid",
   });
+  const [showNotificationForm, setShowNotificationForm] = useState(false);
+  const [notificationKind, setNotificationKind] = useState("payment_update");
+  const [notificationBody, setNotificationBody] = useState("");
+  const [sendingNotification, setSendingNotification] = useState(false);
+  const [notificationError, setNotificationError] = useState<string | null>(null);
+  const [notificationSent, setNotificationSent] = useState(false);
+  const [reminder, setReminder] = useState<{
+    enabled: boolean;
+    daysBefore: number;
+    lastSentKey: string | null;
+  } | null>(null);
+  const [reminderDays, setReminderDays] = useState(3);
+  const [reminderEnabled, setReminderEnabled] = useState(false);
+  const [savingReminder, setSavingReminder] = useState(false);
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const [editingWorkId, setEditingWorkId] = useState<string | null>(null);
+  const [workDraft, setWorkDraft] = useState({
+    workCategory: "Accounting",
+    title: "",
+    quantity: "1",
+    rate: "0",
+    discountPercent: "0",
+    overallDiscountPercent: "0",
+    overallDiscountAmount: "0",
+    taxPercent: "0",
+    recordDate: "",
+    status: "active",
+  });
+  const [savingWork, setSavingWork] = useState(false);
+  const [workError, setWorkError] = useState<string | null>(null);
 
   async function load() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [clientRes, outletRes, repRes, staffRes, invRes, recordRes] = await Promise.all([
-        fetch("/api/clients"),
-        fetch(`/api/outlets?clientId=${encodeURIComponent(id)}`),
-        fetch(`/api/reports?client=${encodeURIComponent(id)}&limit=50`),
-        fetch("/api/staff"),
-        fetch(`/api/invoices?client=${encodeURIComponent(id)}&limit=100`),
-        fetch(`/api/client-records?clientId=${encodeURIComponent(id)}`),
-      ]);
+      const [clientRes, outletRes, repRes, staffRes, invRes, recordRes, reminderRes] =
+        await Promise.all([
+          fetch("/api/clients"),
+          fetch(`/api/outlets?clientId=${encodeURIComponent(id)}`),
+          fetch(`/api/reports?client=${encodeURIComponent(id)}&limit=50`),
+          fetch("/api/staff"),
+          fetch(`/api/invoices?client=${encodeURIComponent(id)}&limit=100`),
+          fetch(`/api/client-records?clientId=${encodeURIComponent(id)}`),
+          fetch(`/api/client-reminders?clientId=${encodeURIComponent(id)}`),
+        ]);
       const clientData = await clientRes.json();
       const outletData = await outletRes.json();
       const repData = await repRes.json();
       const staffData = await staffRes.json();
       const invData = await invRes.json();
       const recordData = await recordRes.json();
+      const reminderData = await reminderRes.json().catch(() => ({}));
       if (clientData.success) {
         const found = (clientData.clients as any[]).find((c) => c.id === id);
         if (!found) throw new Error("Client not found.");
@@ -156,6 +189,10 @@ export default function AdminClientDetailPage({
       }
       if (invData.success) setInvoices(invData.invoices ?? []);
       if (recordData.success) setRecords(recordData.records ?? []);
+      const loadedReminder = reminderData?.reminder ?? null;
+      setReminder(loadedReminder);
+      setReminderEnabled(Boolean(loadedReminder?.enabled));
+      setReminderDays(Number(loadedReminder?.daysBefore) || 3);
     } catch (err: any) {
       setLoadError(err.message || "Failed to load client workspace.");
     } finally {
@@ -361,50 +398,185 @@ export default function AdminClientDetailPage({
     }
   }
 
-  async function handleAddRecord(e: React.FormEvent) {
+  async function saveReminder(e: React.FormEvent) {
     e.preventDefault();
-    setRecordError(null);
-    if (recordDraft.title.trim().length < 1) {
-      setRecordError("Title / reference is required.");
-      return;
+    setSavingReminder(true);
+    setReminderError(null);
+    try {
+      const res = await fetch("/api/client-reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId: id, enabled: reminderEnabled, daysBefore: reminderDays }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save reminder settings.");
+      await load();
+    } catch (err: any) {
+      setReminderError(err.message || "Could not save reminder settings.");
+    } finally {
+      setSavingReminder(false);
     }
-    const amount = Number(recordDraft.amount);
-    if (!Number.isFinite(amount) || amount < 0) {
-      setRecordError("Amount must be a non-negative number.");
-      return;
+  }
+
+  function openNotificationForm(kind: string) {
+    const summary = `Grand Total ${formatMoney(grandTotal)} · Amount Paid ${formatMoney(amountPaid)} · Balance Due ${formatMoney(balanceDue)}.`;
+    const draft =
+      kind === "payment_reminder"
+        ? `Payment reminder: your balance due is ${formatMoney(balanceDue)}. ${summary}`
+        : kind === "payment_received"
+          ? `Payment received: ${formatMoney(amountPaid)}. Thank you. ${summary}`
+          : `Payment update. ${summary}`;
+    setNotificationKind(kind);
+    setNotificationBody(draft.slice(0, 500));
+    setNotificationError(null);
+    setNotificationSent(false);
+    setShowNotificationForm(true);
+  }
+
+  async function sendNotification(e: React.FormEvent) {
+    e.preventDefault();
+    const body = notificationBody.trim();
+    if (!body) return;
+    setSendingNotification(true);
+    setNotificationError(null);
+    try {
+      // The client receives a normal message; the office keeps a notification
+      // row in this client's records.
+      const messageRes = await fetch("/api/client-messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientIds: [id], body: body.slice(0, 500) }),
+      });
+      const messageData = await messageRes.json().catch(() => ({}));
+      if (!messageRes.ok) throw new Error(messageData.error || "Could not notify client.");
+
+      const recordRes = await fetch("/api/client-records", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: id,
+          type: "notification",
+          title: `${notificationLabels[notificationKind] ?? "Payment notification"} sent`,
+          amount: Number(balanceDue.toFixed(3)),
+          status: "completed",
+          description: body.slice(0, 2000),
+        }),
+      });
+      if (!recordRes.ok) {
+        const d = await recordRes.json().catch(() => ({}));
+        throw new Error(d.error || "Notification sent, but the record could not be saved.");
+      }
+      setShowNotificationForm(false);
+      setNotificationSent(true);
+      await load();
+    } catch (err: any) {
+      setNotificationError(err.message || "Could not notify client.");
+    } finally {
+      setSendingNotification(false);
     }
-    setSavingRecord(true);
+  }
+
+  async function addPayment(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingPayment(true);
+    setPaymentError(null);
     try {
       const res = await fetch("/api/client-records", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId: id,
-          type: recordTypeFilter,
-          title: recordDraft.title.trim(),
-          amount,
-          ...(recordDraft.recordDate ? { recordDate: recordDraft.recordDate } : {}),
-          status: recordDraft.status,
-          ...(recordDraft.assignedTo.trim() ? { assignedTo: recordDraft.assignedTo.trim() } : {}),
-          ...(recordDraft.description.trim() ? { description: recordDraft.description.trim() } : {}),
+          type: "payment",
+          title: payDraft.title.trim() || "Payment received",
+          amount: Number(payDraft.amount) || 0,
+          recordDate: payDraft.recordDate || null,
+          status: payDraft.status,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to save record");
-      setRecords((prev) => [data.record, ...prev]);
-      setRecordDraft({
-        title: "",
-        amount: "0",
-        recordDate: "",
-        status: "pending",
-        assignedTo: "",
-        description: "",
-      });
-      setShowRecordForm(false);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save payment.");
+      setPayDraft({ title: "", amount: "0", recordDate: "", status: "paid" });
+      setShowPaymentForm(false);
+      await load();
     } catch (err: any) {
-      setRecordError(err.message || "Failed to save record");
+      setPaymentError(err.message || "Could not save payment.");
     } finally {
-      setSavingRecord(false);
+      setSavingPayment(false);
+    }
+  }
+
+  function startEditWork(r: any) {
+    setEditingWorkId(r.id);
+    setWorkDraft({
+      workCategory: r.workCategory || "Accounting",
+      title: r.title || "",
+      quantity: String(r.quantity ?? 0),
+      rate: String(r.rate ?? 0),
+      discountPercent: String(r.discountPercent ?? 0),
+      overallDiscountPercent: String(r.overallDiscountPercent ?? 0),
+      overallDiscountAmount: String(r.overallDiscountAmount ?? 0),
+      taxPercent: String(r.taxPercent ?? 0),
+      recordDate: r.recordDate || "",
+      status: r.status || "active",
+    });
+    setWorkError(null);
+  }
+
+  const editBase = Number(workDraft.quantity || 0) * Number(workDraft.rate || 0);
+  const editDiscount = (editBase * Number(workDraft.discountPercent || 0)) / 100;
+  const editNet = Math.max(0, editBase - editDiscount);
+  const editOverall =
+    (editNet * Number(workDraft.overallDiscountPercent || 0)) / 100 +
+    Number(workDraft.overallDiscountAmount || 0);
+  const editAmount =
+    Math.max(0, editNet - editOverall) + (editNet * Number(workDraft.taxPercent || 0)) / 100;
+
+  async function saveWorkEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingWorkId) return;
+    setSavingWork(true);
+    setWorkError(null);
+    try {
+      const res = await fetch(`/api/client-records/${editingWorkId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: workDraft.title.trim() || "Work item",
+          workCategory: workDraft.workCategory,
+          quantity: Number(workDraft.quantity) || 0,
+          rate: Number(workDraft.rate) || 0,
+          discountPercent: Number(workDraft.discountPercent) || 0,
+          overallDiscountPercent: Number(workDraft.overallDiscountPercent) || 0,
+          overallDiscountAmount: Number(workDraft.overallDiscountAmount) || 0,
+          taxPercent: Number(workDraft.taxPercent) || 0,
+          amount: Number(editAmount.toFixed(3)),
+          recordDate: workDraft.recordDate || null,
+          status: workDraft.status,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not update work item.");
+      setEditingWorkId(null);
+      await load();
+    } catch (err: any) {
+      setWorkError(err.message || "Could not update work item.");
+    } finally {
+      setSavingWork(false);
+    }
+  }
+
+  async function deleteWork(r: any) {
+    if (!window.confirm(`Delete work item "${r.title}"?`)) return;
+    setBusyRecordId(r.id);
+    try {
+      const res = await fetch(`/api/client-records/${r.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not delete work item.");
+      setRecords((prev) => prev.filter((item) => item.id !== r.id));
+    } catch (err: any) {
+      setRecordError(err.message || "Could not delete work item.");
+    } finally {
+      setBusyRecordId(null);
     }
   }
 
@@ -472,20 +644,85 @@ export default function AdminClientDetailPage({
     return acc;
   }, {});
 
-  // Payments stat cards: booked payment records for this client only.
-  const paymentRecords = records.filter((r) => r.type === "payment");
+  // Client Records doubles as the payment workspace. Work details and
+  // payments share the same record rows, so all totals derive from them.
+  const workRecords = records.filter(
+    (r) => r.type === "service" && r.status !== "cancelled"
+  );
+  const subtotal = workRecords.reduce((sum, r) => {
+    const base = Number(r.quantity || 0) * Number(r.rate || 0);
+    return sum + (base > 0 ? base : Number(r.amount || 0));
+  }, 0);
+  const discountTotal = workRecords.reduce((sum, r) => {
+    const base = Number(r.quantity || 0) * Number(r.rate || 0);
+    if (base <= 0) return sum;
+    const lineDiscount = (base * Number(r.discountPercent || 0)) / 100;
+    const overallDiscount =
+      ((base - lineDiscount) * Number(r.overallDiscountPercent || 0)) / 100 +
+      Number(r.overallDiscountAmount || 0);
+    return sum + lineDiscount + overallDiscount;
+  }, 0);
+  const taxTotal = workRecords.reduce((sum, r) => {
+    const base = Number(r.quantity || 0) * Number(r.rate || 0);
+    if (base <= 0) return sum;
+    const discount = (base * Number(r.discountPercent || 0)) / 100;
+    return sum + ((base - discount) * Number(r.taxPercent ?? 0)) / 100;
+  }, 0);
+  const grandTotal = workRecords.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+
+  const paymentRecords = records
+    .filter((r) => r.type === "payment")
+    .sort(
+      (a, b) =>
+        new Date(b.recordDate || b.createdAt).getTime() -
+        new Date(a.recordDate || a.createdAt).getTime()
+    );
   const paidTotal = paymentRecords
     .filter((r) => r.status === "paid")
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const pendingTotal = paymentRecords
     .filter((r) => r.status === "pending" || r.status === "overdue")
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const amountPaid = paidTotal;
+  const balanceDue = Math.max(0, grandTotal - amountPaid);
+  const paymentStatus =
+    grandTotal <= 0
+      ? amountPaid > 0
+        ? "Advance Paid"
+        : "Unpaid"
+      : amountPaid >= grandTotal - 0.0005
+        ? "Paid"
+        : amountPaid > 0
+          ? "Partially Paid"
+          : "Unpaid";
 
-  // Work billed to this client (the side-panel Work Details page shows the
-  // full breakdown).
-  const workGrandTotal = records
-    .filter((r) => r.type === "service" && r.status !== "cancelled")
-    .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const notificationLabels: Record<string, string> = {
+    payment_update: "Payment update",
+    payment_reminder: "Payment reminder",
+    payment_received: "Payment received",
+  };
+  const notificationRecords = records.filter((r) => r.type === "notification");
+  const latestWork = workRecords[0];
+  const dueDate = client
+    ? computeDueDate(latestWork?.recordDate, latestWork?.createdAt, client.paymentTerms)
+    : null;
+  const reminderDate =
+    dueDate && reminder
+      ? new Date(dueDate.getTime() - reminder.daysBefore * 86_400_000)
+      : null;
+
+  const autoRunDone = useRef(false);
+  useEffect(() => {
+    if (!reminder || !reminder.enabled || autoRunDone.current) return;
+    autoRunDone.current = true;
+    fetch(`/api/cron/payment-reminders?client=${encodeURIComponent(id)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.sent?.length) load();
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reminder]);
 
   return (
     <AppShell role="admin" title={client ? client.name : "Client"} hideHeader>
@@ -1212,239 +1449,532 @@ export default function AdminClientDetailPage({
         </div>
         </div>
 
-        <div
-          id="client-records"
-          className="mt-6 mb-2 flex scroll-mt-4 flex-wrap items-center justify-between gap-2"
-        >
-          <h3 className="text-sm font-bold text-slate-900">Client records</h3>
-          {client && (
-            <button
-              type="button"
-              onClick={() => {
-                setRecordError(null);
-                if (recordTypeFilter === "service") {
+        <div id="client-records" className="mt-6 scroll-mt-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">Client records</h3>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => openNotificationForm("payment_update")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+              >
+                <BellRing className="h-3.5 w-3.5" /> Send notification
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRecordError(null);
                   setShowWorkDrawer(true);
-                  return;
-                }
-                setShowRecordForm((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-blue-700"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {recordTypeFilter === "service"
-                ? "Add work"
-                : `Add ${CLIENT_RECORD_TYPE_LABELS[recordTypeFilter] ?? "Record"}`}
-            </button>
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-blue-700"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add work
+              </button>
+            </div>
+          </div>
+
+          {notificationSent && (
+            <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">
+              Payment notification sent to {client?.name ?? "the client"}.
+            </div>
           )}
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4">
+
+          {showNotificationForm && (
+            <form
+              onSubmit={sendNotification}
+              className="mb-3 space-y-2 rounded-xl border border-blue-200 bg-white p-3"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-800">
+                  Send payment notification to {client?.name ?? "client"}
+                </span>
+                <select
+                  value={notificationKind}
+                  onChange={(e) => openNotificationForm(e.target.value)}
+                  className="ml-auto rounded-lg border border-slate-300 px-2 py-1 text-xs outline-none"
+                >
+                  <option value="payment_update">Payment update</option>
+                  <option value="payment_reminder">Payment reminder</option>
+                  <option value="payment_received">Payment received</option>
+                </select>
+              </div>
+              <textarea
+                value={notificationBody}
+                onChange={(e) => setNotificationBody(e.target.value)}
+                rows={3}
+                maxLength={500}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {notificationError && <p className="text-xs text-red-600">{notificationError}</p>}
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={sendingNotification || !notificationBody.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {sendingNotification ? "Sending…" : "Send to client"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowNotificationForm(false)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                <span className="ml-auto text-[11px] text-slate-400">
+                  {notificationBody.length}/500
+                </span>
+              </div>
+            </form>
+          )}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Subtotal
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-slate-900">
+                  {formatMoney(subtotal)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Discount
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-slate-900">
+                  {formatMoney(discountTotal)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Tax
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-slate-900">
+                  {formatMoney(taxTotal)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-blue-50 px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-600">
+                  Grand Total
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-blue-800">
+                  {formatMoney(grandTotal)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-emerald-50 px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-600">
+                  Amount Paid
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-emerald-800">
+                  {formatMoney(amountPaid)}
+                </div>
+              </div>
+              <div className="rounded-lg bg-amber-50 px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-600">
+                  Balance Due
+                </div>
+                <div className="mt-0.5 text-xs font-bold text-amber-800">
+                  {formatMoney(balanceDue)}
+                </div>
+                <div className="mt-0.5 text-[10px] font-semibold text-slate-600">
+                  {paymentStatus}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Auto payment reminder</h4>
+                <p className="text-[11px] text-slate-500">
+                  Remind this client a chosen number of days before the due date.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={reminderEnabled}
+                  onChange={(e) => setReminderEnabled(e.target.checked)}
+                  className="h-4 w-4 accent-blue-600"
+                />
+                Enabled
+              </label>
+            </div>
+            <form onSubmit={saveReminder} className="mt-3 flex flex-wrap items-end gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                  Days before due date
+                </label>
+                <select
+                  value={reminderDays}
+                  onChange={(e) => setReminderDays(Number(e.target.value))}
+                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
+                >
+                  {[1, 2, 3, 5, 7, 10, 15, 30].map((d) => (
+                    <option key={d} value={d}>
+                      {d} day{d === 1 ? "" : "s"}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={savingReminder}
+                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {savingReminder ? "Saving…" : "Save reminder"}
+              </button>
+              <div className="ml-auto text-[11px] text-slate-500">
+                {dueDate ? `Due ${dueDate.toISOString().slice(0, 10)}` : "Due date unavailable"}
+                {reminderDate ? ` · Reminder ${reminderDate.toISOString().slice(0, 10)}` : ""}
+                {reminder?.lastSentKey ? ` · Last sent ${reminder.lastSentKey}` : ""}
+              </div>
+            </form>
+            {reminderError && <p className="mt-2 text-xs text-red-600">{reminderError}</p>}
+          </div>
+
           {recordError && (
-            <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-2 text-[11px] text-red-700">
+            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2 text-[11px] text-red-700">
               {recordError}
             </div>
           )}
 
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            <button
-              type="button"
-              onClick={() => setRecordTypeFilter("")}
-              className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                recordTypeFilter === ""
-                  ? "bg-blue-600 text-white"
-                  : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              All ({records.length})
-            </button>
-            {CLIENT_RECORD_TYPES.map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setRecordTypeFilter(t)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                  recordTypeFilter === t
-                    ? "bg-blue-600 text-white"
-                    : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                }`}
-              >
-                {CLIENT_RECORD_TYPE_PLURALS[t]} ({records.filter((r) => r.type === t).length})
-              </button>
-            ))}
-          </div>
-
-          {showRecordForm && (
+          <h4 className="mb-2 mt-6 text-sm font-bold text-slate-900">Work Details</h4>
+          {editingWorkId && (
             <form
-              onSubmit={handleAddRecord}
-              className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-3"
+              onSubmit={saveWorkEdit}
+              className="mb-3 rounded-xl border border-blue-200 bg-white p-3"
             >
-              <div className="mb-2 text-xs font-bold text-slate-900">
-                Add {CLIENT_RECORD_TYPE_LABELS[recordTypeFilter] ?? "record"}
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-900">Edit work item</span>
+                <span className="text-[11px] text-slate-500">
+                  Amount: {formatMoney(editAmount)}
+                </span>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Type</label>
-                  <select
-                    value={recordTypeFilter}
-                    onChange={(e) => setRecordTypeFilter(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {CLIENT_RECORD_TYPES.map((t) => (
-                      <option key={t} value={t}>{CLIENT_RECORD_TYPE_LABELS[t]}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Title / Reference *</label>
-                  <input
-                    value={recordDraft.title}
-                    onChange={(e) => setRecordDraft((p) => ({ ...p, title: e.target.value }))}
-                    required
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Amount (KWD)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.001"
-                    value={recordDraft.amount}
-                    onChange={(e) => setRecordDraft((p) => ({ ...p, amount: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Date</label>
-                  <input
-                    type="date"
-                    value={recordDraft.recordDate}
-                    onChange={(e) => setRecordDraft((p) => ({ ...p, recordDate: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Status</label>
-                  <select
-                    value={recordDraft.status}
-                    onChange={(e) => setRecordDraft((p) => ({ ...p, status: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {CLIENT_RECORD_STATUSES.map((s) => (
-                      <option key={s} value={s}>{CLIENT_RECORD_STATUS_LABELS[s]}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Assigned Person / Reference</label>
-                  <input
-                    value={recordDraft.assignedTo}
-                    onChange={(e) => setRecordDraft((p) => ({ ...p, assignedTo: e.target.value }))}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">Description / Notes</label>
-                  <textarea
-                    value={recordDraft.description}
-                    onChange={(e) => setRecordDraft((p) => ({ ...p, description: e.target.value }))}
-                    rows={2}
-                    maxLength={2000}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <select
+                  value={workDraft.workCategory}
+                  onChange={(e) =>
+                    setWorkDraft((p) => ({ ...p, workCategory: e.target.value }))
+                  }
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                >
+                  {WORK_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={workDraft.title}
+                  onChange={(e) => setWorkDraft((p) => ({ ...p, title: e.target.value }))}
+                  placeholder="Description"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={workDraft.quantity}
+                  onChange={(e) => setWorkDraft((p) => ({ ...p, quantity: e.target.value }))}
+                  placeholder="Qty"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={workDraft.rate}
+                  onChange={(e) => setWorkDraft((p) => ({ ...p, rate: e.target.value }))}
+                  placeholder="Rate (KWD)"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={workDraft.discountPercent}
+                  onChange={(e) =>
+                    setWorkDraft((p) => ({ ...p, discountPercent: e.target.value }))
+                  }
+                  placeholder="Discount %"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={workDraft.overallDiscountPercent}
+                  onChange={(e) =>
+                    setWorkDraft((p) => ({ ...p, overallDiscountPercent: e.target.value }))
+                  }
+                  placeholder="Total discount %"
+                  title="Total discount applied to the whole work"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={workDraft.overallDiscountAmount}
+                  onChange={(e) =>
+                    setWorkDraft((p) => ({ ...p, overallDiscountAmount: e.target.value }))
+                  }
+                  placeholder="Total discount KWD"
+                  title="Fixed total discount in KWD"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={workDraft.taxPercent}
+                  onChange={(e) =>
+                    setWorkDraft((p) => ({ ...p, taxPercent: e.target.value }))
+                  }
+                  placeholder="Tax %"
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <input
+                  type="date"
+                  value={workDraft.recordDate}
+                  onChange={(e) => setWorkDraft((p) => ({ ...p, recordDate: e.target.value }))}
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                />
+                <select
+                  value={workDraft.status}
+                  onChange={(e) => setWorkDraft((p) => ({ ...p, status: e.target.value }))}
+                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                >
+                  {CLIENT_RECORD_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {CLIENT_RECORD_STATUS_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
               </div>
+              {workError && <p className="mt-2 text-xs text-red-600">{workError}</p>}
               <div className="mt-2 flex gap-2">
                 <button
                   type="submit"
-                  disabled={savingRecord}
-                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                  disabled={savingWork}
+                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
-                  {savingRecord ? "Saving…" : "Save record"}
+                  {savingWork ? "Saving…" : "Save changes"}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setShowRecordForm(false);
-                    setRecordError(null);
-                  }}
-                  disabled={savingRecord}
-                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  onClick={() => setEditingWorkId(null)}
+                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
                 >
                   Cancel
                 </button>
               </div>
             </form>
           )}
-
-          {(() => {
-            const filtered = recordTypeFilter
-              ? records.filter((r) => r.type === recordTypeFilter)
-              : records;
-            if (filtered.length === 0) {
-              return (
-                <div className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center">
-                  <p className="text-sm font-medium text-slate-600">
-                    {loading ? "Loading records…" : "No records yet."}
-                  </p>
-                  {!loading && (
-                    <p className="mt-1 text-xs text-slate-400">
-                      Use Add {CLIENT_RECORD_TYPE_LABELS[recordTypeFilter] ?? "record"} above to create one.
-                    </p>
-                  )}
-                </div>
-              );
-            }
-            return (
-              <div className="divide-y divide-slate-100">
-                {filtered.map((r) => (
-                  <div key={r.id} className="flex flex-wrap items-start gap-3 py-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-900">{r.title}</span>
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
-                            r.status === "paid" || r.status === "completed"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : r.status === "overdue" || r.status === "cancelled"
-                                ? "bg-red-100 text-red-700"
-                                : "bg-amber-100 text-amber-700"
-                          }`}
-                        >
-                          {CLIENT_RECORD_STATUS_LABELS[r.status] ?? r.status}
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          {CLIENT_RECORD_TYPE_LABELS[r.type] ?? r.type}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500">
-                        {[
-                          r.recordDate || null,
-                          `${Number(r.amount || 0).toFixed(3)} KWD`,
-                          r.assignedTo || null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
-                      {r.description && (
-                        <div className="mt-0.5 whitespace-pre-line text-[11px] text-slate-600">
-                          {r.description}
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="w-full min-w-[780px] text-xs">
+              <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-3 py-2 text-left font-semibold">Work Category</th>
+                  <th className="px-3 py-2 text-left font-semibold">Description</th>
+                  <th className="px-2 py-2 text-right font-semibold">Qty / Hours</th>
+                  <th className="px-2 py-2 text-right font-semibold">Rate (KWD)</th>
+                  <th className="px-2 py-2 text-right font-semibold">Discount %</th>
+                  <th className="px-2 py-2 text-right font-semibold">Tax %</th>
+                  <th className="px-3 py-2 text-right font-semibold">Amount</th>
+                  <th className="px-2 py-2 text-right font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {workRecords.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-3 py-8 text-center text-slate-400">
+                      {loading ? "Loading work details…" : "No work items yet. Use Add work to create one."}
+                    </td>
+                  </tr>
+                ) : (
+                  workRecords.map((r) => (
+                    <tr key={r.id}>
+                      <td className="px-3 py-2 font-medium text-slate-800">
+                        {r.workCategory || "—"}
+                      </td>
+                      <td className="px-3 py-2 text-slate-700">{r.title}</td>
+                      <td className="px-2 py-2 text-right">
+                        {Number(r.quantity || 0).toFixed(3)}
+                      </td>
+                      <td className="px-2 py-2 text-right">
+                        {formatMoney(Number(r.rate || 0))}
+                      </td>
+                      <td className="px-2 py-2 text-right">
+                        {Number(r.discountPercent || 0)}%
+                      </td>
+                      <td className="px-2 py-2 text-right">{Number(r.taxPercent || 0)}%</td>
+                      <td className="px-3 py-2 text-right font-semibold text-slate-900">
+                        {formatMoney(Number(r.amount || 0))}
+                      </td>
+                      <td className="px-2 py-2">
+                        <div className="flex justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => startEditWork(r)}
+                            title="Edit work item"
+                            className="rounded border border-slate-200 p-1.5 text-blue-600 hover:bg-blue-50"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteWork(r)}
+                            disabled={busyRecordId === r.id}
+                            title="Delete work item"
+                            className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
-                      )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="mb-2 mt-6 flex items-center justify-between gap-2">
+            <h4 className="text-sm font-bold text-slate-900">Payments</h4>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPaymentForm((v) => !v);
+                setPaymentError(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            >
+              <Plus className="h-3.5 w-3.5" /> Add payment
+            </button>
+          </div>
+
+          {showPaymentForm && (
+            <form
+              onSubmit={addPayment}
+              className="mb-3 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-4"
+            >
+              <input
+                value={payDraft.title}
+                onChange={(e) => setPayDraft((p) => ({ ...p, title: e.target.value }))}
+                placeholder="Payment reference"
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.001"
+                value={payDraft.amount}
+                onChange={(e) => setPayDraft((p) => ({ ...p, amount: e.target.value }))}
+                placeholder="Amount (KWD)"
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
+              />
+              <input
+                type="date"
+                value={payDraft.recordDate}
+                onChange={(e) => setPayDraft((p) => ({ ...p, recordDate: e.target.value }))}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={payDraft.status}
+                  onChange={(e) => setPayDraft((p) => ({ ...p, status: e.target.value }))}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                >
+                  <option value="paid">Paid</option>
+                  <option value="pending">Pending</option>
+                  <option value="overdue">Overdue</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={savingPayment}
+                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  {savingPayment ? "Saving…" : "Save"}
+                </button>
+              </div>
+              {paymentError && (
+                <p className="text-xs text-red-600 sm:col-span-4">{paymentError}</p>
+              )}
+            </form>
+          )}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-3">
+            {paymentRecords.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-400">
+                {loading ? "Loading payments…" : "No payments recorded yet."}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {paymentRecords.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-3 py-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-slate-800">
+                        {r.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {r.recordDate || "—"} ·{" "}
+                        {CLIENT_RECORD_STATUS_LABELS[r.status] ?? r.status}
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => deleteRecord(r.id)}
-                      disabled={busyRecordId === r.id}
-                      className="rounded border border-red-200 px-2 py-1 text-[11px] font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
-                      title="Delete record"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900">
+                        {formatMoney(Number(r.amount || 0))}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => deleteRecord(r.id)}
+                        disabled={busyRecordId === r.id}
+                        title="Delete payment"
+                        className="rounded border border-red-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
-            );
-          })()}
+            )}
+          </div>
+
+          <h4 className="mb-2 mt-6 text-sm font-bold text-slate-900">Payment notifications</h4>
+          <div className="rounded-xl border border-slate-200 bg-white p-3">
+            {notificationRecords.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-400">
+                {loading ? "Loading notifications…" : "No notifications sent yet."}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {notificationRecords.map((r) => (
+                  <div key={r.id} className="py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800">{r.title}</span>
+                      <span className="text-[11px] text-slate-400">
+                        {r.createdAt ? new Date(r.createdAt).toLocaleString() : "—"}
+                      </span>
+                    </div>
+                    {r.description && (
+                      <p className="mt-0.5 whitespace-pre-line text-[11px] text-slate-500">
+                        {r.description}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <h3 className="mt-6 mb-2 text-sm font-bold text-slate-900">Client reports</h3>
@@ -1514,7 +2044,7 @@ export default function AdminClientDetailPage({
         open={showWorkDrawer}
         onClose={() => setShowWorkDrawer(false)}
         onSaved={load}
-        savedGrandTotal={workGrandTotal}
+        savedGrandTotal={grandTotal}
         amountPaid={paidTotal}
       />
     </AppShell>

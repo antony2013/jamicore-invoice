@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
 import { invoiceReports, invoices, staff } from "@/db/schema";
 import { requireOffice } from "@/lib/session";
@@ -12,7 +12,8 @@ const UUID_RE = /^[0-9a-f-]{36}$/i;
 
 /**
  * Report library (read-only). Admin: everything; staff: assigned invoices. One current report per invoice
- * (replace semantics) — newest first. Params: client (uuid), limit
+ * (replace semantics) — oldest first in the library (the report the client
+ * sent first appears at the top); trash stays newest first. Params: client (uuid), limit
  * (default 50, max 100), cursor -> nextCursor (null at end).
  */
 export async function GET(request: Request) {
@@ -70,9 +71,17 @@ export async function GET(request: Request) {
       trash ? sql`${invoiceReports.deletedAt} IS NOT NULL` : isNull(invoiceReports.deletedAt)
     );
     if (cursor) {
-      conditions.push(
-        sql`(${invoiceReports.createdAt}, ${invoiceReports.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+      // Library walks forward from the oldest report; trash walks backwards
+      // from the newest. JS Date only has millisecond precision while the DB
+      // stores microseconds, so also exclude the cursor row explicitly —
+      // otherwise "load more" repeats the last item.
+      const cursorClause = and(
+        trash
+          ? sql`(${invoiceReports.createdAt}, ${invoiceReports.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
+          : sql`(${invoiceReports.createdAt}, ${invoiceReports.id}) > (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`,
+        ne(invoiceReports.id, cursor.id)
       );
+      if (cursorClause) conditions.push(cursorClause);
     }
 
     const rows = await db.query.invoiceReports.findMany({
@@ -89,7 +98,9 @@ export async function GET(request: Request) {
           with: { client: safeClient, outlet: true },
         },
       },
-      orderBy: [desc(invoiceReports.createdAt), desc(invoiceReports.id)],
+      orderBy: trash
+        ? [desc(invoiceReports.createdAt), desc(invoiceReports.id)]
+        : [asc(invoiceReports.createdAt), asc(invoiceReports.id)],
       limit: limit + 1,
     });
 

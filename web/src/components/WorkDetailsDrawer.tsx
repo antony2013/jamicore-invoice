@@ -73,6 +73,7 @@ export default function WorkDetailsDrawer({
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [lines, setLines] = useState<WorkLine[]>([newLine()]);
   const [overallDiscount, setOverallDiscount] = useState("0");
+  const [overallDiscountMode, setOverallDiscountMode] = useState<"percent" | "amount">("percent");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +92,7 @@ export default function WorkDetailsDrawer({
     if (!open) return;
     setLines([newLine()]);
     setOverallDiscount("0");
+    setOverallDiscountMode("percent");
     setNotes("");
     setError(null);
   }, [open]);
@@ -106,18 +108,30 @@ export default function WorkDetailsDrawer({
     },
     { subtotal: 0, discount: 0, tax: 0, amount: 0 }
   );
-  // Overall discount: one rate for the whole batch, on top of the per-line
-  // discounts. Tax stays per line, so tax is not discounted again here.
-  const overallPct = Math.min(100, Math.max(0, Number(overallDiscount) || 0));
-  // What each line actually costs after its own discount, its tax and this
-  // line's share of the overall discount — the Amount column must add up to
-  // the batch grand total.
+  // Overall discount for the whole batch: either a percentage or a fixed KWD
+  // amount, on top of the per-line discounts. Tax stays per line.
+  const netAfterLineDiscount = Math.max(0, totals.subtotal - totals.discount);
+  const rawDiscount = Math.max(0, Number(overallDiscount) || 0);
+  const overallPct =
+    overallDiscountMode === "percent" ? Math.min(100, rawDiscount) : 0;
+  const fixedOverall =
+    overallDiscountMode === "amount" ? rawDiscount : 0;
+  const overallDiscountAmount = Math.min(
+    netAfterLineDiscount,
+    (netAfterLineDiscount * overallPct) / 100 + fixedOverall
+  );
+  // Each line carries its share of the overall discount, so the Amount column
+  // adds up to the batch grand total.
+  const lineOverallShare = (line: WorkLine) => {
+    const t = lineTotals(line);
+    const net = Math.max(0, t.subtotal - t.discount);
+    const share = netAfterLineDiscount > 0 ? net / netAfterLineDiscount : 0;
+    return overallDiscountAmount * share;
+  };
   const lineNetAmount = (line: WorkLine) => {
     const t = lineTotals(line);
-    return (t.subtotal - t.discount) * (1 - overallPct / 100) + t.tax;
+    return Math.max(0, t.subtotal - t.discount - lineOverallShare(line)) + t.tax;
   };
-  const netAfterLineDiscount = Math.max(0, totals.subtotal - totals.discount);
-  const overallDiscountAmount = (netAfterLineDiscount * overallPct) / 100;
   const discountTotal = totals.discount + overallDiscountAmount;
   const batchGrand = Math.max(0, totals.subtotal - discountTotal + totals.tax);
   const projectedGrand = savedGrandTotal + batchGrand;
@@ -162,6 +176,7 @@ export default function WorkDetailsDrawer({
             rate: Number(line.rate) || 0,
             discountPercent: Number(line.discountPercent) || 0,
             overallDiscountPercent: overallPct,
+            overallDiscountAmount: Number(lineOverallShare(line).toFixed(3)),
             taxPercent: Number(line.taxPercent) || 0,
             description: notes.trim() || null,
           }),
@@ -171,6 +186,7 @@ export default function WorkDetailsDrawer({
       }
       setLines([newLine()]);
       setOverallDiscount("0");
+      setOverallDiscountMode("percent");
       setNotes("");
       onSaved();
       onClose();
@@ -334,16 +350,31 @@ export default function WorkDetailsDrawer({
             <input
               type="number"
               min="0"
-              max="100"
-              step="0.1"
+              max={overallDiscountMode === "percent" ? 100 : 999999999}
+              step={overallDiscountMode === "percent" ? "0.1" : "0.001"}
               value={overallDiscount}
               onChange={(e) => setOverallDiscount(e.target.value)}
-              aria-label="Total discount percent"
-              className="w-14 rounded border border-slate-200 px-1 py-0.5 text-right text-[11px] outline-none focus:ring-1 focus:ring-blue-500"
+              aria-label={
+                overallDiscountMode === "percent"
+                  ? "Total discount percent"
+                  : "Total discount amount"
+              }
+              className="w-16 rounded border border-slate-200 px-1 py-0.5 text-right text-[11px] outline-none focus:ring-1 focus:ring-blue-500"
             />
-            %
+            <select
+              value={overallDiscountMode}
+              onChange={(e) => {
+                setOverallDiscountMode(e.target.value as "percent" | "amount");
+                setOverallDiscount("0");
+              }}
+              aria-label="Total discount type"
+              className="rounded border border-slate-200 px-1 py-0.5 text-[11px] outline-none focus:ring-1 focus:ring-blue-500"
+            >
+              <option value="percent">%</option>
+              <option value="amount">KWD</option>
+            </select>
           </label>
-          {overallPct > 0 && (
+          {overallDiscountAmount > 0 && (
             <span className="text-[11px] text-slate-500">
               −{money(overallDiscountAmount)} on the whole work
             </span>

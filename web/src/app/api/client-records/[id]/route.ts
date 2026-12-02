@@ -20,6 +20,7 @@ const updateSchema = z.object({
   rate: z.coerce.number().min(0).max(999_999_999).optional(),
   discountPercent: z.coerce.number().min(0).max(100).optional(),
   overallDiscountPercent: z.coerce.number().min(0).max(100).optional(),
+  overallDiscountAmount: z.coerce.number().min(0).max(999_999_999).optional(),
   taxPercent: z.coerce.number().min(0).max(100).optional(),
 });
 
@@ -60,6 +61,8 @@ export async function PATCH(
     if (d.discountPercent !== undefined) patch.discountPercent = String(d.discountPercent);
     if (d.overallDiscountPercent !== undefined)
       patch.overallDiscountPercent = String(d.overallDiscountPercent);
+    if (d.overallDiscountAmount !== undefined)
+      patch.overallDiscountAmount = String(d.overallDiscountAmount);
     if (d.taxPercent !== undefined) patch.taxPercent = String(d.taxPercent);
 
     const [updated] = await db.transaction(async (tx) => {

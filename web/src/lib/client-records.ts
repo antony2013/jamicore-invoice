@@ -2,15 +2,10 @@
 // These are admin bookkeeping entries; invoices, reports and messages keep
 // their own dedicated modules.
 
-export const CLIENT_RECORD_TYPES = [
-  "service",
-  "task",
-  "document",
-  "billing",
-  "payment",
-  "meeting",
-  "notification",
-] as const;
+// Only work details (service), booked payments and the automatic payment
+// notification log are client records. The other bookkeeping types were
+// unused; existing rows of those types stay in the DB but are hidden in the UI.
+export const CLIENT_RECORD_TYPES = ["service", "payment", "notification"] as const;
 export type ClientRecordType = (typeof CLIENT_RECORD_TYPES)[number];
 
 export const CLIENT_RECORD_STATUSES = [
@@ -25,21 +20,13 @@ export type ClientRecordStatus = (typeof CLIENT_RECORD_STATUSES)[number];
 
 export const CLIENT_RECORD_TYPE_LABELS: Record<string, string> = {
   service: "Service",
-  task: "Task",
-  document: "Document",
-  billing: "Billing",
   payment: "Payment",
-  meeting: "Meeting",
   notification: "Notification",
 };
 
 export const CLIENT_RECORD_TYPE_PLURALS: Record<string, string> = {
   service: "Services",
-  task: "Tasks",
-  document: "Documents",
-  billing: "Billing",
   payment: "Payments",
-  meeting: "Meetings",
   notification: "Notifications",
 };
 

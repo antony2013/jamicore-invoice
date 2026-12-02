@@ -47,16 +47,9 @@ export default function AppShell({
           { href: "/staff/clients", label: "Client" },
         ]);
 
-  // Inside a single client, expose its Payment page in the side menu.
-  const clientId = pathname.match(/^\/admin\/clients\/([^/]+)/)?.[1];
-  const items =
-    !nav && role === "admin" && clientId
-      ? [
-          ...baseItems.slice(0, 4),
-          { href: `/admin/clients/${clientId}/payment`, label: "Payment" },
-          ...baseItems.slice(4),
-        ]
-      : baseItems;
+  // Payment content lives inside the client's Client Records section, so the
+  // side menu stays the same on every admin page.
+  const items = baseItems;
 
   // One active item only: the deepest matching path wins, so /reports/trash
   // does not also light up /reports. Query strings are ignored here.

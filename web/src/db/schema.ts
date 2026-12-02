@@ -437,6 +437,10 @@ export const clientRecords = pgTable(
     overallDiscountPercent: numeric("overall_discount_percent", { precision: 5, scale: 2 })
       .default("0")
       .notNull(),
+    // Fixed overall discount (KWD) as an alternative to the percentage.
+    overallDiscountAmount: numeric("overall_discount_amount", { precision: 12, scale: 3 })
+      .default("0")
+      .notNull(),
     taxPercent: numeric("tax_percent", { precision: 5, scale: 2 }).default("5").notNull(),
     // Staff id of the admin who created the row (plain text, no FK).
     createdById: text("created_by_id"),
