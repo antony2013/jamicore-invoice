@@ -4,12 +4,14 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, RefreshCw, Search } from "lucide-react";
 import AppShell from "@/components/AppShell";
+import { billMonthFor, billingCycleLabel } from "@/lib/billing-cycle";
 
 type Client = {
   id: string;
   name: string;
   status?: string;
   archivedAt?: string | null;
+  billingCycleDay?: number | null;
 };
 
 type RecordRow = {
@@ -101,7 +103,17 @@ export default function AdminBillingPage() {
               : paid > 0
                 ? "Partially Paid"
                 : "Unpaid";
-        return { client, workCount: work.length, payments, billed, paid, pending, balance, status };
+        return {
+          client,
+          work,
+          workCount: work.length,
+          payments,
+          billed,
+          paid,
+          pending,
+          balance,
+          status,
+        };
       })
       .sort((a, b) => a.client.name.localeCompare(b.client.name));
   }, [clients, records]);
@@ -194,7 +206,7 @@ export default function AdminBillingPage() {
           </div>
         ) : (
           <div className="space-y-3">
-            {visible.map(({ client, workCount, payments, billed, paid, pending, balance, status }) => (
+            {visible.map(({ client, work, workCount, payments, billed, paid, pending, balance, status }) => (
               <div key={client.id} className="rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -210,6 +222,9 @@ export default function AdminBillingPage() {
                         }`}
                       >
                         {status}
+                      </span>
+                      <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                        {billingCycleLabel(client.billingCycleDay)}
                       </span>
                       {client.archivedAt && (
                         <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-600">
@@ -251,7 +266,58 @@ export default function AdminBillingPage() {
                   </div>
                 </div>
 
-                <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200">
+                <h3 className="mb-1.5 mt-4 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Work billing
+                </h3>
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-semibold">Date</th>
+                        <th className="px-3 py-2 text-left font-semibold">Work</th>
+                        <th className="px-3 py-2 text-right font-semibold">Amount</th>
+                        <th className="px-3 py-2 text-right font-semibold">Bills in</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {work.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="px-3 py-5 text-center text-slate-400">
+                            No work recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        work
+                          .slice()
+                          .sort(
+                            (a, b) =>
+                              new Date(b.recordDate || b.createdAt || "").getTime() -
+                              new Date(a.recordDate || a.createdAt || "").getTime()
+                          )
+                          .map((r) => (
+                            <tr key={r.id}>
+                              <td className="px-3 py-2 text-slate-600">
+                                {r.recordDate ||
+                                  (r.createdAt ? new Date(r.createdAt).toLocaleDateString() : "—")}
+                              </td>
+                              <td className="px-3 py-2 font-medium text-slate-800">{r.title}</td>
+                              <td className="px-3 py-2 text-right font-semibold text-slate-900">
+                                {money(Number(r.amount || 0))}
+                              </td>
+                              <td className="px-3 py-2 text-right font-semibold text-blue-700">
+                                {billMonthFor(r.recordDate || r.createdAt, client.billingCycleDay) ?? "—"}
+                              </td>
+                            </tr>
+                          ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <h3 className="mb-1.5 mt-4 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                  Payments
+                </h3>
+                <div className="mt-1 overflow-x-auto rounded-lg border border-slate-200">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
                       <tr>

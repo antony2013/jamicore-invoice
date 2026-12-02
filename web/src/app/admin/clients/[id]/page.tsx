@@ -24,6 +24,7 @@ import PaymentTermDialog from "@/components/PaymentTermDialog";
 import WorkDetailsDrawer from "@/components/WorkDetailsDrawer";
 import { CLIENT_RECORD_STATUSES, CLIENT_RECORD_STATUS_LABELS } from "@/lib/client-records";
 import { computeDueDate } from "@/lib/payment-due";
+import { billingCycleLabel } from "@/lib/billing-cycle";
 import {
   BILLING_TYPE_LABELS,
   BUSINESS_TYPE_LABELS,
@@ -93,6 +94,7 @@ export default function AdminClientDetailPage({
     serviceStartDate: "",
     status: "active",
     billingType: "monthly",
+    billingCycleDay: "",
     billingTypeRows: [{ amount: "", unit: "months" }] as CustomCycleRow[],
     baseFee: "0",
     paymentTerms: "10_days_after_approval",
@@ -336,6 +338,7 @@ export default function AdminClientDetailPage({
       serviceStartDate: client.serviceStartDate ?? "",
       status: client.status ?? "active",
       billingType: billing.select,
+      billingCycleDay: client.billingCycleDay ? String(client.billingCycleDay) : "",
       billingTypeRows: billing.rows.length ? billing.rows : [{ amount: "", unit: "months" }],
       baseFee: String(client.baseFee ?? "0"),
       paymentTerms: terms.select,
@@ -375,6 +378,9 @@ export default function AdminClientDetailPage({
           serviceStartDate: profileDraft.serviceStartDate || null,
           status: profileDraft.status,
           billingType: resolveBillingType(profileDraft.billingType, profileDraft.billingTypeRows),
+          billingCycleDay: profileDraft.billingCycleDay
+            ? Number(profileDraft.billingCycleDay)
+            : null,
           baseFee: feeNumber,
           paymentTerms: resolvePaymentTerms(
             profileDraft.paymentTerms,
@@ -1034,6 +1040,28 @@ export default function AdminClientDetailPage({
                   )}
                 </div>
                 <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    Billing Cycle (cut-off day)
+                  </label>
+                  <select
+                    value={profileDraft.billingCycleDay}
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({ ...p, billingCycleDay: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">Calendar month</option>
+                    {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
+                      <option key={d} value={d}>
+                        Day {d} of every month
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[10px] text-slate-500">
+                    Work on or after this day goes into next month&apos;s bill (like a credit card).
+                  </p>
+                </div>
+                <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-700">Base Service Fee (KWD)</label>
                   <input
                     type="number"
@@ -1203,6 +1231,10 @@ export default function AdminClientDetailPage({
                 <div className="text-xs text-slate-800">
                   {BILLING_TYPE_LABELS[client?.billingType] ?? client?.billingType ?? "—"}
                 </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500">Billing Cycle</div>
+                <div className="text-xs text-slate-800">{billingCycleLabel(client?.billingCycleDay)}</div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-500">Base Service Fee</div>

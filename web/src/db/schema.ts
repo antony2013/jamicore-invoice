@@ -43,6 +43,9 @@ export const clients = pgTable("clients", {
   // Business status shown in admin lists. Separate from archivedAt (login).
   status: text("status").notNull().default("active"), // active | inactive | suspended
   billingType: text("billing_type").notNull().default("monthly"),
+  // Credit-card style cut-off day (1-28). Work dated on/after this day is
+  // booked into next month's bill. Null = plain calendar month.
+  billingCycleDay: integer("billing_cycle_day"),
   // KWD keeps 3 decimals, hence scale 3. Stored as numeric, returned as text.
   baseFee: numeric("base_fee", { precision: 12, scale: 3 }).notNull().default("0"),
   paymentTerms: text("payment_terms"),

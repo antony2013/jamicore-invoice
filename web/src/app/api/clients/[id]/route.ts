@@ -44,6 +44,8 @@ const updateClientSchema = z.object({
   status: z.enum(CLIENT_STATUSES).optional(),
   // Custom billing cycles are stored as typed text (e.g. "6 months").
   billingType: z.string().trim().min(1).max(100).optional(),
+  // Credit-card style cut-off day; null clears it back to calendar month.
+  billingCycleDay: z.number().int().min(1).max(28).nullable().optional(),
   baseFee: z.coerce.number().min(0).max(999_999_999).optional(),
   paymentTerms: z.string().trim().max(100).nullable().optional(),
   extraWorkAllowed: z.boolean().optional(),
@@ -94,6 +96,7 @@ export async function PATCH(
       serviceStartDate,
       status,
       billingType,
+      billingCycleDay,
       baseFee,
       paymentTerms,
       extraWorkAllowed,
@@ -140,6 +143,7 @@ export async function PATCH(
     if (serviceStartDate !== undefined) (patch as any).serviceStartDate = serviceStartDate || null;
     if (status !== undefined) (patch as any).status = status;
     if (billingType !== undefined) (patch as any).billingType = billingType;
+    if (billingCycleDay !== undefined) (patch as any).billingCycleDay = billingCycleDay;
     if (baseFee !== undefined) (patch as any).baseFee = String(baseFee);
     if (paymentTerms !== undefined) (patch as any).paymentTerms = paymentTerms || null;
     if (extraWorkAllowed !== undefined) (patch as any).extraWorkAllowed = extraWorkAllowed;
@@ -248,6 +252,7 @@ export async function PATCH(
         serviceStartDate: updated.serviceStartDate,
         status: updated.status,
         billingType: updated.billingType,
+        billingCycleDay: (updated as any).billingCycleDay ?? null,
         baseFee: updated.baseFee,
         paymentTerms: updated.paymentTerms,
         extraWorkAllowed: updated.extraWorkAllowed,
