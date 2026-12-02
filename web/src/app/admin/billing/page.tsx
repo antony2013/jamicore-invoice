@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { RefreshCw, Search } from "lucide-react";
+import { ArrowUpRight, RefreshCw, Search } from "lucide-react";
 import AppShell from "@/components/AppShell";
 
 type Client = {
@@ -199,12 +199,7 @@ export default function AdminBillingPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/admin/clients/${client.id}#client-records`}
-                        className="text-sm font-bold text-slate-900 hover:text-blue-600 hover:underline"
-                      >
-                        {client.name}
-                      </Link>
+                      <span className="text-sm font-bold text-slate-900">{client.name}</span>
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                           status === "Paid"
@@ -227,7 +222,14 @@ export default function AdminBillingPage() {
                       {payments.length === 1 ? "" : "s"}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-3 text-right">
+                  <div className="flex flex-wrap items-center gap-3 text-right">
+                    <Link
+                      href={`/admin/clients/${client.id}#client-records`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                      title="Go to this client's records"
+                    >
+                      Go to <ArrowUpRight className="h-3.5 w-3.5" />
+                    </Link>
                     <div>
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
                         Billed
