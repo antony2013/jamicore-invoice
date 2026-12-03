@@ -106,6 +106,7 @@ export default function AdminClientDetailPage({
   const [paymentTermName, setPaymentTermName] = useState("");
   const [paymentTermDialogOpen, setPaymentTermDialogOpen] = useState(false);
   const [records, setRecords] = useState<any[]>([]);
+  const [workStats, setWorkStats] = useState({ total: 0, finished: 0, pending: 0 });
   const [recordError, setRecordError] = useState<string | null>(null);
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
   const [showWorkDrawer, setShowWorkDrawer] = useState(false);
@@ -156,13 +157,14 @@ export default function AdminClientDetailPage({
     setLoading(true);
     setLoadError(null);
     try {
-      const [clientRes, outletRes, repRes, staffRes, invRes, recordRes, reminderRes] =
+      const [clientRes, outletRes, repRes, staffRes, invRes, statsRes, recordRes, reminderRes] =
         await Promise.all([
           fetch("/api/clients"),
           fetch(`/api/outlets?clientId=${encodeURIComponent(id)}`),
           fetch(`/api/reports?client=${encodeURIComponent(id)}&limit=50`),
           fetch("/api/staff"),
           fetch(`/api/invoices?client=${encodeURIComponent(id)}&limit=100`),
+          fetch(`/api/invoices/stats?client=${encodeURIComponent(id)}`),
           fetch(`/api/client-records?clientId=${encodeURIComponent(id)}`),
           fetch(`/api/client-reminders?clientId=${encodeURIComponent(id)}`),
         ]);
@@ -171,6 +173,7 @@ export default function AdminClientDetailPage({
       const repData = await repRes.json();
       const staffData = await staffRes.json();
       const invData = await invRes.json();
+      const statsData = await statsRes.json().catch(() => ({}));
       const recordData = await recordRes.json();
       const reminderData = await reminderRes.json().catch(() => ({}));
       if (clientData.success) {
@@ -190,6 +193,12 @@ export default function AdminClientDetailPage({
         );
       }
       if (invData.success) setInvoices(invData.invoices ?? []);
+      if (statsData.success) {
+        const byStatus = statsData.stats?.byStatus ?? {};
+        const total = Number(statsData.stats?.total || 0);
+        const finished = Number(byStatus.collected || 0) + Number(byStatus.disputed || 0);
+        setWorkStats({ total, finished, pending: Math.max(0, total - finished) });
+      }
       if (recordData.success) setRecords(recordData.records ?? []);
       const loadedReminder = reminderData?.reminder ?? null;
       setReminder(loadedReminder);
@@ -686,9 +695,6 @@ export default function AdminClientDetailPage({
   const paidTotal = paymentRecords
     .filter((r) => r.status === "paid")
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
-  const pendingTotal = paymentRecords
-    .filter((r) => r.status === "pending" || r.status === "overdue")
-    .reduce((sum, r) => sum + Number(r.amount || 0), 0);
   const amountPaid = paidTotal;
   const balanceDue = Math.max(0, grandTotal - amountPaid);
   const paymentStatus =
@@ -729,6 +735,17 @@ export default function AdminClientDetailPage({
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reminder]);
+
+  // The calendar picker keeps a full date for display, but only the day of
+  // month is stored — the cut-off repeats every month.
+  const cycleDateValue = profileDraft.billingCycleDay
+    ? (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+          Number(profileDraft.billingCycleDay)
+        ).padStart(2, "0")}`;
+      })()
+    : "";
 
   return (
     <AppShell role="admin" title={client ? client.name : "Client"} hideHeader>
@@ -866,7 +883,7 @@ export default function AdminClientDetailPage({
           </form>
         )}
 
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-[11px] text-slate-500">Outlets</div>
             <div className="mt-1 text-xl font-bold text-slate-900">{outlets.length}</div>
@@ -878,16 +895,16 @@ export default function AdminClientDetailPage({
             </div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <div className="text-[11px] text-slate-500">Payments</div>
-            <div className="mt-1 text-xl font-bold text-slate-900">
-              {formatMoney(paidTotal)}
-            </div>
+            <div className="text-[11px] text-slate-500">Total Invoices</div>
+            <div className="mt-1 text-xl font-bold text-slate-900">{workStats.total}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="text-[11px] text-slate-500">Finished</div>
+            <div className="mt-1 text-xl font-bold text-emerald-700">{workStats.finished}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4">
             <div className="text-[11px] text-slate-500">Pending</div>
-            <div className="mt-1 text-xl font-bold text-slate-900">
-              {formatMoney(pendingTotal)}
-            </div>
+            <div className="mt-1 text-xl font-bold text-amber-700">{workStats.pending}</div>
           </div>
         </div>
 
@@ -1041,24 +1058,21 @@ export default function AdminClientDetailPage({
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Billing Cycle (cut-off day)
+                    Billing Cycle (cut-off date)
                   </label>
-                  <select
-                    value={profileDraft.billingCycleDay}
-                    onChange={(e) =>
-                      setProfileDraft((p) => ({ ...p, billingCycleDay: e.target.value }))
-                    }
+                  <input
+                    type="date"
+                    value={cycleDateValue}
+                    onChange={(e) => {
+                      const picked = e.target.value ? Number(e.target.value.slice(8, 10)) : 0;
+                      const day = picked >= 1 ? String(Math.min(picked, 28)) : "";
+                      setProfileDraft((p) => ({ ...p, billingCycleDay: day }));
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    <option value="">Calendar month</option>
-                    {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
-                      <option key={d} value={d}>
-                        Day {d} of every month
-                      </option>
-                    ))}
-                  </select>
+                  />
                   <p className="mt-1 text-[10px] text-slate-500">
-                    Work on or after this day goes into next month&apos;s bill (like a credit card).
+                    Pick any date — its day becomes the monthly cut-off. Work on or after it goes
+                    into next month&apos;s bill (like a credit card).
                   </p>
                 </div>
                 <div>

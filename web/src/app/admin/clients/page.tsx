@@ -63,21 +63,30 @@ export default function AdminClientsPage() {
   // Overview (design pattern, existing data only)
   const [allOutlets, setAllOutlets] = useState<any[]>([]);
   const [activity, setActivity] = useState<any[]>([]);
+  const [workStats, setWorkStats] = useState({ total: 0, finished: 0, pending: 0 });
 
   async function load() {
     setLoading(true);
     try {
-      const [clientRes, outletRes, activityRes] = await Promise.all([
+      const [clientRes, outletRes, activityRes, statsRes] = await Promise.all([
         fetch("/api/clients"),
         fetch("/api/outlets"),
         fetch("/api/history?limit=8"),
+        fetch("/api/invoices/stats"),
       ]);
       const data = await clientRes.json();
       const outletData = await outletRes.json();
       const activityData = await activityRes.json();
+      const statsData = await statsRes.json().catch(() => ({}));
       if (data.success) setClients(data.clients);
       if (outletData.success) setAllOutlets(outletData.outlets);
       if (activityData.success) setActivity(activityData.logs);
+      if (statsData.success) {
+        const byStatus = statsData.stats?.byStatus ?? {};
+        const total = Number(statsData.stats?.total || 0);
+        const finished = Number(byStatus.collected || 0) + Number(byStatus.disputed || 0);
+        setWorkStats({ total, finished, pending: Math.max(0, total - finished) });
+      }
     } catch (err) {
       console.error("Failed to load clients:", err);
     } finally {
@@ -200,9 +209,6 @@ export default function AdminClientsPage() {
 
   const activeCount = clients.filter((c) => c.status === "active").length;
   const inactiveCount = clients.length - activeCount;
-  const monthlyFeeTotal = clients
-    .filter((c) => c.status === "active" && c.billingType === "monthly")
-    .reduce((sum, c) => sum + Number(c.baseFee || 0), 0);
 
   function exportCsv() {
     const header = [
@@ -286,7 +292,7 @@ export default function AdminClientsPage() {
       }
     >
         {/* Summary first: always visible at the top, even while the add form is open. */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="text-[11px] text-slate-500">Total Clients</div>
             <div className="mt-1 text-xl font-bold text-slate-900">{clients.length}</div>
@@ -300,9 +306,16 @@ export default function AdminClientsPage() {
             <div className="mt-1 text-xl font-bold text-slate-900">{inactiveCount}</div>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="text-[11px] text-slate-500">Monthly Service Fees</div>
-            <div className="mt-1 text-xl font-bold text-slate-900">{monthlyFeeTotal.toFixed(3)}</div>
-            <div className="text-[11px] text-slate-400">KWD</div>
+            <div className="text-[11px] text-slate-500">Total Invoices</div>
+            <div className="mt-1 text-xl font-bold text-slate-900">{workStats.total}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="text-[11px] text-slate-500">Finished</div>
+            <div className="mt-1 text-xl font-bold text-emerald-700">{workStats.finished}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="text-[11px] text-slate-500">Pending</div>
+            <div className="mt-1 text-xl font-bold text-amber-700">{workStats.pending}</div>
           </div>
         </div>
 
