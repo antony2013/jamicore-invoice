@@ -469,6 +469,43 @@ export const clientPaymentReminders = pgTable("client_payment_reminders", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+// 5e. Monthly Work Invoices — one closed bill per client + billing month.
+// Work lines stay in client_records while the invoice is open; at close time
+// a snapshot is stored here so later work edits cannot rewrite old bills.
+export const workInvoices = pgTable(
+  "work_invoices",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    clientId: uuid("client_id")
+      .references(() => clients.id, { onDelete: "cascade" })
+      .notNull(),
+    invoiceNo: text("invoice_no").notNull().unique(),
+    billMonth: text("bill_month").notNull(), // YYYY-MM (billing month, cut-off aware)
+    periodStart: date("period_start").notNull(),
+    periodEnd: date("period_end").notNull(),
+    status: text("status").notNull().default("open"), // open | closed | sent | void
+    baseFee: numeric("base_fee", { precision: 12, scale: 3 }).notNull().default("0"),
+    subtotal: numeric("subtotal", { precision: 12, scale: 3 }).notNull().default("0"),
+    discount: numeric("discount", { precision: 12, scale: 3 }).notNull().default("0"),
+    tax: numeric("tax", { precision: 12, scale: 3 }).notNull().default("0"),
+    total: numeric("total", { precision: 12, scale: 3 }).notNull().default("0"),
+    lines: jsonb("lines").$type<Record<string, unknown>[]>().notNull().default([]),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    // Notification is queued on the 1st but sent only on an admin click.
+    notifyStatus: text("notify_status").notNull().default("none"), // none | queued | sent
+    queuedAt: timestamp("queued_at", { withTimezone: true }),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    sentById: text("sent_by_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    unique("work_invoices_client_month_uniq").on(t.clientId, t.billMonth),
+    index("work_invoices_month_idx").on(t.billMonth),
+    index("work_invoices_status_idx").on(t.status),
+  ]
+);
+
 // Relations
 export const clientsRelations = relations(clients, ({ many, one }) => ({
   invoices: many(invoices),

@@ -6,6 +6,7 @@ import { clientRecords, clients } from "@/db/schema";
 import { requireAdmin } from "@/lib/session";
 import { writeAudit, getClientIp } from "@/lib/audit";
 import { CLIENT_RECORD_STATUSES, CLIENT_RECORD_TYPES } from "@/lib/client-records";
+import { assertWorkMonthOpen } from "@/lib/work-invoices";
 import { handleRouteError } from "@/lib/http-errors";
 
 const createRecordSchema = z.object({
@@ -96,6 +97,8 @@ export async function POST(request: Request) {
     if (!client) {
       return NextResponse.json({ error: "Client not found" }, { status: 404 });
     }
+    // Work cannot be added to a month whose invoice is already complete.
+    if (type === "service") await assertWorkMonthOpen(clientId, recordDate ?? null);
 
     const [created] = await db.transaction(async (tx) => {
       const [row] = await tx

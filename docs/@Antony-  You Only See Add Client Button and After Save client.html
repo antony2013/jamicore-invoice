@@ -1,0 +1,465 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Complete Client Management</title>
+<style>
+:root{--navy:#172337;--blue:#2878df;--bg:#f4f6fa;--text:#263449;--muted:#8290a3;--line:#e8edf3}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Arial,sans-serif;background:var(--bg);color:var(--text)}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer;border:0;border-radius:7px;padding:10px 15px;background:var(--blue);color:white;font-size:13px;font-weight:600}
+button:hover{opacity:.88}
+.btn-light{background:#edf2f8;color:#33445c}
+.btn-danger{background:#fff0f0;color:#bd4545}
+.app{display:flex;min-height:100vh}
+.sidebar{width:255px;background:var(--navy);color:white;padding:20px 13px;flex-shrink:0}
+.logo{font-size:21px;font-weight:bold;padding:10px 12px 25px}
+.logo span{color:#56a6ff}
+.menu-title{font-size:10px;letter-spacing:1px;color:#8796aa;margin:17px 12px 8px}
+.nav{display:flex;align-items:center;gap:11px;padding:11px 12px;margin:3px 0;border-radius:7px;color:#c7d1df;text-decoration:none;font-size:13px;cursor:pointer}
+.nav:hover,.nav.active{background:#29476d;color:white}
+.nav.active{border-left:3px solid #56a6ff}
+.main{flex:1;min-width:0}
+.topbar{height:68px;background:white;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 26px;gap:15px}
+.topbar input{width:280px;max-width:60%;padding:11px;border:1px solid var(--line);border-radius:7px}
+.user{font-size:13px;font-weight:bold}
+.content{padding:26px}
+.page{display:none}
+.page.show{display:block}
+.heading{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:23px}
+.heading h1{font-size:24px}
+.heading p{font-size:13px;color:var(--muted);margin-top:6px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin-bottom:20px}
+.card,.panel{background:white;border:1px solid var(--line);border-radius:10px;padding:19px}
+.card small{color:var(--muted);font-size:12px}
+.card h2{font-size:26px;margin:12px 0 5px}
+.card p{font-size:12px;color:#8794a6}
+.panel{margin-bottom:20px}
+.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:17px}
+.panel-head h3{font-size:16px}
+.filters{display:flex;gap:8px;flex-wrap:wrap}
+.filters input,.filters select{padding:10px;border:1px solid var(--line);border-radius:6px;background:white;font-size:12px}
+.table-wrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:700px}
+th,td{padding:13px 11px;text-align:left;border-bottom:1px solid #edf0f4;font-size:12px}
+th{background:#f8f9fb;color:#78869a;font-weight:600}
+td strong{font-size:13px}
+.muted{font-size:11px;color:var(--muted);margin-top:4px}
+.status{display:inline-block;padding:5px 9px;border-radius:20px;font-size:10px;font-weight:bold}
+.Active,.Paid,.Completed{background:#e4f7eb;color:#198754}
+.Inactive,.Pending{background:#fff3df;color:#ad7418}
+.Suspended,.Overdue,.Cancelled{background:#ffe7e7;color:#c03939}
+.actions{display:flex;gap:5px}
+.actions button{padding:7px 9px;font-size:11px}
+.empty{text-align:center;padding:35px;color:var(--muted)}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+.field label{display:block;font-size:12px;font-weight:bold;margin-bottom:7px}
+.field input,.field select,.field textarea{width:100%;padding:11px;border:1px solid #dfe4eb;border-radius:6px;font-size:13px;background:white}
+.field textarea{min-height:75px;resize:vertical}
+.field.full{grid-column:1/-1}
+.modal{display:none;position:fixed;inset:0;background:#17233799;z-index:10;align-items:center;justify-content:center;padding:15px}
+.modal.open{display:flex}
+.modal-box{background:white;border-radius:12px;padding:24px;width:680px;max-width:100%;max-height:92vh;overflow-y:auto}
+.modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
+.modal-head h2{font-size:19px}
+.close{background:#edf1f6;color:#334;padding:7px 10px}
+.modal-actions{display:flex;justify-content:flex-end;gap:9px;margin-top:20px}
+.tabs{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:16px}
+.tab{padding:9px 12px;border-radius:6px;background:#edf2f8;color:#40516a;font-size:12px;cursor:pointer}
+.tab.active{background:#2878df;color:white}
+.profile-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.info{background:#f7f9fc;padding:14px;border-radius:7px}
+.info small{display:block;color:var(--muted);font-size:11px;margin-bottom:7px}
+.info strong{font-size:13px;overflow-wrap:anywhere}
+.item-list{display:grid;gap:10px}
+.item{padding:14px;border:1px solid var(--line);border-radius:7px;display:flex;justify-content:space-between;align-items:center;gap:10px}
+.item small{display:block;color:var(--muted);margin-top:5px}
+.notice{padding:13px;border-radius:7px;background:#eef5ff;color:#355d91;font-size:12px;margin-bottom:15px}
+@media(max-width:950px){.sidebar{width:215px}.stats{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:650px){.app{display:block}.sidebar{width:100%;padding:10px}.sidebar nav{display:flex;overflow-x:auto}.menu-title{display:none}.nav{white-space:nowrap}.topbar{padding:12px;height:auto;flex-wrap:wrap}.topbar input{max-width:100%;width:100%}.content{padding:14px}.stats{grid-template-columns:1fr 1fr}.form-grid{grid-template-columns:1fr}.field.full{grid-column:auto}.profile-grid{grid-template-columns:1fr 1fr}.heading h1{font-size:21px}}
+</style>
+</head>
+<body>
+<div class="app">
+<aside class="sidebar">
+ <div class="logo">CLIENT<span>HUB</span></div>
+ <div class="menu-title">CLIENT MANAGEMENT</div>
+ <nav id="navigation">
+  <a class="nav active" data-page="overview">▦ Client Overview</a>
+  <a class="nav" data-page="clients">👥 All Clients</a>
+  <a class="nav" data-page="add">＋ Add New Client</a>
+  <a class="nav" data-page="active">✓ Active Clients</a>
+  <a class="nav" data-page="inactive">◷ Inactive Clients</a>
+  <a class="nav" data-page="profile">♙ Client Profile</a>
+  <div class="menu-title">CLIENT OPERATIONS</div>
+  <a class="nav" data-page="services">▣ Client Services</a>
+  <a class="nav" data-page="tasks">☑ Client Tasks</a>
+  <a class="nav" data-page="documents">▤ Client Documents</a>
+  <div class="menu-title">FINANCIAL MANAGEMENT</div>
+  <a class="nav" data-page="billing">▧ Client Billing</a>
+  <a class="nav" data-page="payments">💳 Client Payments</a>
+  <a class="nav" data-page="invoices">▤ Client Invoices</a>
+  <div class="menu-title">COMMUNICATION</div>
+  <a class="nav" data-page="meetings">▦ Client Meetings</a>
+  <a class="nav" data-page="notifications">♧ Notifications</a>
+  <a class="nav" data-page="messages">✉ Client Messages</a>
+  <div class="menu-title">MANAGEMENT</div>
+  <a class="nav" data-page="reports">▥ Client Reports</a>
+  <a class="nav" data-page="activity">◷ Activity Logs</a>
+  <a class="nav" data-page="settings">⚙ Client Settings</a>
+ </nav>
+</aside>
+
+<main class="main">
+<header class="topbar">
+ <input id="globalSearch" placeholder="Search client..." oninput="globalSearch()">
+ <div class="user">Administrator　▾</div>
+</header>
+<div class="content" id="content">
+
+<section id="overview" class="page show">
+ <div class="heading"><div><h1>Client Overview</h1><p>Client management summary and business activities.</p></div><button onclick="navigate('add')">＋ Add Client</button></div>
+ <div class="stats">
+  <div class="card"><small>Total Clients</small><h2 id="statTotal">0</h2><p>All registered clients</p></div>
+  <div class="card"><small>Active Clients</small><h2 id="statActive">0</h2><p>Currently active</p></div>
+  <div class="card"><small>Inactive Clients</small><h2 id="statInactive">0</h2><p>Inactive accounts</p></div>
+  <div class="card"><small>Monthly Service Fees</small><h2 id="statRevenue">0.000</h2><p>KWD – illustrative total</p></div>
+ </div>
+ <div class="panel">
+  <div class="panel-head"><h3>Recent Clients</h3><button class="btn-light" onclick="navigate('clients')">View All</button></div>
+  <div class="table-wrap"><table><thead><tr><th>CLIENT</th><th>SERVICE</th><th>MONTHLY FEE</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody id="recentRows"></tbody></table></div>
+ </div>
+ <div class="panel"><h3>Client Management Shortcuts</h3><div class="item-list" style="margin-top:15px">
+  <div class="item"><strong>Add a new client</strong><button onclick="navigate('add')">Open</button></div>
+  <div class="item"><strong>Manage client billing</strong><button onclick="navigate('billing')">Open</button></div>
+  <div class="item"><strong>View client services</strong><button onclick="navigate('services')">Open</button></div>
+ </div></div>
+</section>
+
+<section id="clients" class="page">
+ <div class="heading"><div><h1>All Clients</h1><p>View and manage every registered client.</p></div><button onclick="navigate('add')">＋ Add New Client</button></div>
+ <div class="panel">
+  <div class="panel-head"><h3>Client Directory</h3><div class="filters">
+   <input id="clientSearch" placeholder="Search name, email..." oninput="renderClients()">
+   <select id="clientFilter" onchange="renderClients()"><option value="">All Status</option><option>Active</option><option>Inactive</option><option>Suspended</option></select>
+   <button class="btn-light" onclick="exportCSV()">Export CSV</button>
+  </div></div>
+  <div class="table-wrap"><table><thead><tr><th>CLIENT</th><th>PHONE</th><th>SERVICE</th><th>FEE</th><th>STATUS</th><th>ACTIONS</th></tr></thead><tbody id="clientRows"></tbody></table></div>
+ </div>
+</section>
+
+<section id="add" class="page">
+ <div class="heading"><div><h1>Add New Client</h1><p>Register a client and configure their account.</p></div></div>
+ <div class="panel">
+  <form id="clientForm">
+   <input type="hidden" id="clientId">
+   <h3 style="margin-bottom:16px">Basic Information</h3>
+   <div class="form-grid">
+    <div class="field"><label>Client / Company Name *</label><input id="name" required placeholder="Company or client name"></div>
+    <div class="field"><label>Contact Person</label><input id="contact" placeholder="Contact person"></div>
+    <div class="field"><label>Email Address *</label><input id="email" type="email" required placeholder="Email"></div>
+    <div class="field"><label>Phone Number</label><input id="phone" placeholder="Phone"></div>
+    <div class="field"><label>Business Type</label><select id="businessType"><option>Company</option><option>Individual</option><option>Partnership</option><option>Other</option></select></div>
+    <div class="field"><label>Registration Number</label><input id="registration" placeholder="Optional"></div>
+    <div class="field full"><label>Address</label><textarea id="address" placeholder="Client address"></textarea></div>
+   </div>
+   <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
+   <h3 style="margin-bottom:16px">Service & Assignment</h3>
+   <div class="form-grid">
+    <div class="field"><label>Primary Service</label><select id="service"><option>Administration</option><option>Accounting Support</option><option>Documentation</option><option>Data Entry</option><option>Other</option></select></div>
+    <div class="field"><label>Assigned Staff</label><input id="staff" placeholder="Staff name"></div>
+    <div class="field"><label>Service Start Date</label><input id="startDate" type="date"></div>
+    <div class="field"><label>Client Status</label><select id="status"><option>Active</option><option>Inactive</option><option>Suspended</option></select></div>
+   </div>
+   <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
+   <h3 style="margin-bottom:16px">Billing Configuration</h3>
+   <div class="form-grid">
+    <div class="field"><label>Billing Type</label><select id="billing"><option>Monthly</option><option>One-Time</option><option>Advance - 6 Months</option><option>Advance - 1 Year</option><option>Hourly</option><option>Per Task</option><option>Custom</option></select></div>
+    <div class="field"><label>Base Service Fee (KWD)</label><input id="fee" type="number" min="0" step=".001" value="0"></div>
+    <div class="field"><label>Payment Terms</label><select id="terms"><option>10 Days After Approval</option><option>15 Days</option><option>30 Days</option><option>Before Work</option><option>After Completion</option><option>Custom</option></select></div>
+    <div class="field"><label>Extra Work Charges Allowed</label><select id="extraAllowed"><option>Yes</option><option>No</option></select></div>
+    <div class="field"><label>Account Access</label><select id="access"><option>Enabled</option><option>Disabled</option></select></div>
+    <div class="field"><label>Internal Notes</label><input id="notes" placeholder="Optional notes"></div>
+   </div>
+   <div class="modal-actions"><button type="button" class="btn-light" onclick="resetForm()">Clear</button><button type="submit">Save Client</button></div>
+  </form>
+ </div>
+</section>
+
+<section id="active" class="page"><div class="heading"><div><h1>Active Clients</h1><p>Clients with active accounts.</p></div></div><div class="panel"><div class="table-wrap"><table><thead><tr><th>CLIENT</th><th>EMAIL</th><th>SERVICE</th><th>FEE</th><th>ACTION</th></tr></thead><tbody id="activeRows"></tbody></table></div></div></section>
+<section id="inactive" class="page"><div class="heading"><div><h1>Inactive Clients</h1><p>Inactive and suspended client accounts.</p></div></div><div class="panel"><div class="table-wrap"><table><thead><tr><th>CLIENT</th><th>EMAIL</th><th>SERVICE</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody id="inactiveRows"></tbody></table></div></div></section>
+
+<section id="profile" class="page">
+ <div class="heading"><div><h1>Client Profile</h1><p>Individual client information and related records.</p></div></div>
+ <div class="panel"><div class="field"><label>Select Client</label><select id="profileSelect" onchange="renderProfile()"><option value="">Choose client</option></select></div></div>
+ <div id="profileContent"><div class="empty">Select a client to view their profile.</div></div>
+</section>
+
+<div id="generatedPages"></div>
+</div>
+</main>
+</div>
+
+<!-- GENERIC RECORD MODAL -->
+<div class="modal" id="recordModal"><div class="modal-box">
+ <div class="modal-head"><h2 id="recordTitle">Add Record</h2><button class="close" onclick="closeRecord()">✕</button></div>
+ <form id="recordForm">
+  <div class="form-grid">
+   <div class="field"><label>Client</label><select id="recordClient" required></select></div>
+   <div class="field"><label>Title / Reference</label><input id="recordName" required></div>
+   <div class="field"><label>Amount (KWD)</label><input id="recordAmount" type="number" step=".001" min="0" value="0"></div>
+   <div class="field"><label>Date</label><input id="recordDate" type="date"></div>
+   <div class="field"><label>Status</label><select id="recordStatus"><option>Pending</option><option>Active</option><option>Paid</option><option>Completed</option><option>Overdue</option><option>Cancelled</option></select></div>
+   <div class="field"><label>Assigned Person / Reference</label><input id="recordAssigned"></div>
+   <div class="field full"><label>Description / Notes</label><textarea id="recordDescription"></textarea></div>
+  </div>
+  <div class="modal-actions"><button type="button" class="btn-light" onclick="closeRecord()">Cancel</button><button type="submit">Save Record</button></div>
+ </form>
+</div></div>
+
+<script>
+// CLIENT DATA
+const KEY="clienthub_full_clients_v1";
+const RECORD_KEY="clienthub_full_records_v1";
+let clients=load(KEY,[
+{id:1,name:"Client A",contact:"Manager A",email:"clienta@example.com",phone:"+965 11111111",businessType:"Company",registration:"",address:"Kuwait",service:"Administration",staff:"Staff A",startDate:"",status:"Active",billing:"Monthly",fee:70,terms:"10 Days After Approval",extraAllowed:"Yes",access:"Enabled",notes:""},
+{id:2,name:"Client B",contact:"Manager B",email:"clientb@example.com",phone:"+965 22222222",businessType:"Company",registration:"",address:"Kuwait",service:"Accounting Support",staff:"Staff B",startDate:"",status:"Active",billing:"Monthly",fee:55,terms:"15 Days",extraAllowed:"Yes",access:"Enabled",notes:""},
+{id:3,name:"Client C",contact:"Manager C",email:"clientc@example.com",phone:"+965 33333333",businessType:"Company",registration:"",address:"Kuwait",service:"Documentation",staff:"Staff A",startDate:"",status:"Inactive",billing:"Advance - 6 Months",fee:0,terms:"Before Work",extraAllowed:"Yes",access:"Enabled",notes:""}
+]);
+let records=load(RECORD_KEY,[]);
+let nextClient=Math.max(0,...clients.map(x=>x.id))+1;
+let nextRecord=Math.max(0,...records.map(x=>x.id))+1;
+let currentRecordType="";
+
+function load(key,fallback){
+ try{return JSON.parse(localStorage.getItem(key))||fallback}catch(e){return fallback}
+}
+function save(){
+ try{
+ localStorage.setItem(KEY,JSON.stringify(clients));
+ localStorage.setItem(RECORD_KEY,JSON.stringify(records));
+ }catch(e){alert("Browser storage is unavailable or full.")}
+}
+function esc(v){return String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function money(v){return Number(v||0).toFixed(3)+" KWD"}
+function badge(s){return `<span class="status ${esc(s)}">${esc(s)}</span>`}
+function clientName(id){return clients.find(c=>c.id===Number(id))?.name||"Unknown Client"}
+
+// NAVIGATION
+const pageTitles={
+services:"Client Services",tasks:"Client Tasks",documents:"Client Documents",
+billing:"Client Billing",payments:"Client Payments",invoices:"Client Invoices",
+meetings:"Client Meetings",notifications:"Client Notifications",
+messages:"Client Messages",reports:"Client Reports",activity:"Client Activity Logs",
+settings:"Client Settings"
+};
+const pageTypes={
+services:["Service Assignment","Service Requests","Service History"],
+tasks:["All Tasks","New Tasks","In Progress","Pending Approval","Completed Tasks"],
+documents:["All Documents","Uploaded Documents","Invoices & Bills","Pending Approval"],
+billing:["Monthly Plans","Advance Payments","Custom Pricing","Extra Work Charges","Outstanding Balances"],
+payments:["All Payments","Paid Payments","Pending Payments","Overdue Payments","Payment History"],
+invoices:["All Invoices","Create Invoice","Paid Invoices","Unpaid Invoices"],
+meetings:["Upcoming Meetings","Meeting History","Schedule Meeting"],
+notifications:["All Notifications","Send Notification","Notification History"],
+messages:["Inbox","Sent Messages","Client Conversations"],
+reports:["Client Summary","Service Reports","Financial Reports","Monthly Reports"],
+activity:["Client Updates","Payment Activities","Document Activities","Account Activities"],
+settings:["Client Profile Settings","Billing Settings","Account Access","Account Status"]
+};
+const pageIcons={services:"▣",tasks:"☑",documents:"▤",billing:"▧",payments:"💳",invoices:"▤",meetings:"▦",notifications:"♧",messages:"✉",reports:"▥",activity:"◷",settings:"⚙"};
+const generated=document.getElementById("generatedPages");
+
+Object.keys(pageTitles).forEach(key=>{
+ const sec=document.createElement("section");
+ sec.id=key;sec.className="page";
+ sec.innerHTML=`
+ <div class="heading"><div><h1>${pageTitles[key]}</h1><p>Manage ${pageTitles[key].toLowerCase()} for your clients.</p></div>
+ <button onclick="openRecord('${key}')">＋ Add New</button></div>
+ <div class="panel">
+ <div class="panel-head"><h3>${pageTypes[key][0]}</h3>
+ <select id="${key}Filter" onchange="renderRecords('${key}')" style="padding:9px;border:1px solid var(--line);border-radius:6px">
+ <option value="">All Statuses</option><option>Pending</option><option>Active</option><option>Paid</option><option>Completed</option><option>Overdue</option><option>Cancelled</option>
+ </select></div>
+ <div class="table-wrap"><table><thead><tr><th>CLIENT</th><th>REFERENCE / TITLE</th><th>AMOUNT</th><th>DATE</th><th>STATUS</th><th>ACTION</th></tr></thead>
+ <tbody id="${key}Rows"></tbody></table></div>
+ </div>
+ <div class="panel"><h3>Available ${pageTitles[key]} Sections</h3>
+ <div class="item-list" style="margin-top:12px">${pageTypes[key].map(x=>`<div class="item"><strong>${x}</strong><span class="muted">Client-specific records</span></div>`).join("")}</div></div>`;
+ generated.appendChild(sec);
+});
+
+// NAV CLICK
+function navigate(id){
+ document.querySelectorAll(".page").forEach(p=>p.classList.remove("show"));
+ document.getElementById(id).classList.add("show");
+ document.querySelectorAll(".nav").forEach(n=>n.classList.toggle("active",n.dataset.page===id));
+ if(id==="clients")renderClients();
+ if(id==="active"||id==="inactive")renderClients();
+ if(id==="profile")populateProfile();
+ if(pageTitles[id])renderRecords(id);
+ if(id==="overview")renderOverview();
+ if(id==="add")resetForm();
+}
+document.getElementById("navigation").addEventListener("click",e=>{
+ const n=e.target.closest("[data-page]");
+ if(n)navigate(n.dataset.page);
+});
+
+// CLIENT FORM
+const formFields=["name","contact","email","phone","businessType","registration","address","service","staff","startDate","status","billing","fee","terms","extraAllowed","access","notes"];
+function resetForm(){
+ document.getElementById("clientForm").reset();
+ document.getElementById("clientId").value="";
+ document.getElementById("fee").value="0";
+ document.querySelector("#add h1").textContent="Add New Client";
+}
+function editClient(id){
+ const c=clients.find(x=>x.id===id);if(!c)return;
+ navigate("add");
+ document.getElementById("clientId").value=id;
+ formFields.forEach(k=>document.getElementById(k).value=c[k]??"");
+ document.querySelector("#add h1").textContent="Edit Client";
+ window.scrollTo(0,0);
+}
+document.getElementById("clientForm").addEventListener("submit",e=>{
+ e.preventDefault();
+ const id=Number(document.getElementById("clientId").value);
+ const c={};
+ formFields.forEach(k=>c[k]=document.getElementById(k).value);
+ c.fee=Number(c.fee||0);
+ if(id)clients=clients.map(x=>x.id===id?{...x,...c}:x);
+ else{c.id=nextClient++;clients.push(c)}
+ save();renderAll();navigate("clients");
+ alert(id?"Client updated successfully.":"Client added successfully.");
+});
+function deleteClient(id){
+ if(!confirm("Delete this client and all related records?"))return;
+ clients=clients.filter(c=>c.id!==id);
+ records=records.filter(r=>r.clientId!==id);
+ save();renderAll();
+}
+function changeStatus(id,status){
+ clients=clients.map(c=>c.id===id?{...c,status}:c);
+ save();renderAll();
+}
+
+// CLIENT TABLES
+function clientRow(c){
+ return `<tr>
+ <td><strong>${esc(c.name)}</strong><div class="muted">${esc(c.email)}</div></td>
+ <td>${esc(c.phone)}</td><td>${esc(c.service)}</td>
+ <td>${money(c.fee)}</td><td>${badge(c.status)}</td>
+ <td><div class="actions">
+ <button class="btn-light" onclick="viewClient(${c.id})">View</button>
+ <button class="btn-light" onclick="editClient(${c.id})">Edit</button>
+ <button class="btn-danger" onclick="deleteClient(${c.id})">Delete</button>
+ </div></td></tr>`;
+}
+function renderClients(){
+ const q=(document.getElementById("clientSearch")?.value||"").toLowerCase();
+ const f=document.getElementById("clientFilter")?.value||"";
+ const filtered=clients.filter(c=>(c.name+" "+c.email+" "+c.phone).toLowerCase().includes(q)&&(!f||c.status===f));
+ document.getElementById("clientRows").innerHTML=filtered.length?filtered.map(clientRow).join(""):`<tr><td colspan="6" class="empty">No clients found</td></tr>`;
+ document.getElementById("activeRows").innerHTML=clients.filter(c=>c.status==="Active").map(clientRow).join("")||`<tr><td colspan="6" class="empty">No active clients</td></tr>`;
+ document.getElementById("inactiveRows").innerHTML=clients.filter(c=>c.status!=="Active").map(clientRow).join("")||`<tr><td colspan="6" class="empty">No inactive clients</td></tr>`;
+}
+function renderOverview(){
+ const active=clients.filter(c=>c.status==="Active").length;
+ document.getElementById("statTotal").textContent=clients.length;
+ document.getElementById("statActive").textContent=active;
+ document.getElementById("statInactive").textContent=clients.length-active;
+ document.getElementById("statRevenue").textContent=clients.filter(c=>c.status==="Active"&&c.billing==="Monthly").reduce((s,c)=>s+c.fee,0).toFixed(3);
+ document.getElementById("recentRows").innerHTML=clients.slice(-5).reverse().map(c=>`<tr><td><strong>${esc(c.name)}</strong><div class="muted">${esc(c.email)}</div></td><td>${esc(c.service)}</td><td>${money(c.fee)}</td><td>${badge(c.status)}</td><td><button class="btn-light" onclick="viewClient(${c.id})">View</button></td></tr>`).join("")||`<tr><td colspan="5" class="empty">No clients registered</td></tr>`;
+}
+function renderAll(){renderClients();renderOverview();populateProfile()}
+
+// CLIENT PROFILE
+function populateProfile(){
+ const s=document.getElementById("profileSelect");
+ const old=s.value;
+ s.innerHTML='<option value="">Choose client</option>'+clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+ if(clients.some(c=>String(c.id)===old))s.value=old;
+}
+function renderProfile(){
+ const id=Number(document.getElementById("profileSelect").value);
+ const c=clients.find(x=>x.id===id);
+ const el=document.getElementById("profileContent");
+ if(!c){el.innerHTML='<div class="empty">Select a client to view their profile.</div>';return}
+ const count=records.filter(r=>r.clientId===id);
+ el.innerHTML=`
+ <div class="panel"><div class="panel-head"><div><h2>${esc(c.name)}</h2><p class="muted">${esc(c.email)}</p></div><button class="btn-light" onclick="editClient(${c.id})">Edit Client</button></div>
+ <div class="profile-grid">
+ ${[["Contact Person",c.contact],["Phone",c.phone],["Business Type",c.businessType],["Service",c.service],["Assigned Staff",c.staff],["Status",c.status],["Billing Type",c.billing],["Base Fee",money(c.fee)],["Payment Terms",c.terms],["Extra Work",c.extraAllowed],["Account Access",c.access],["Start Date",c.startDate]].map(x=>`<div class="info"><small>${x[0]}</small><strong>${esc(x[1]||"-")}</strong></div>`).join("")}
+ </div><div style="margin-top:15px"><strong style="font-size:12px">Address / Notes</strong><p class="muted">${esc(c.address)} · ${esc(c.notes)}</p></div>
+ </div>
+ <div class="panel"><h3>Client Records</h3><div class="item-list" style="margin-top:13px">
+ ${Object.keys(pageTitles).map(k=>`<div class="item"><div><strong>${pageTitles[k]}</strong><small>${count.filter(r=>r.type===k).length} records</small></div><button class="btn-light" onclick="navigate('${k}')">Open</button></div>`).join("")}
+ </div></div>`;
+}
+function viewClient(id){navigate("profile");document.getElementById("profileSelect").value=id;renderProfile()}
+
+// CLIENT RELATED RECORDS
+function openRecord(type){
+ currentRecordType=type;
+ document.getElementById("recordTitle").textContent="Add "+pageTitles[type].replace("Client ","")+" Record";
+ const select=document.getElementById("recordClient");
+ select.innerHTML=clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("");
+ document.getElementById("recordForm").reset();
+ document.getElementById("recordDate").value=new Date().toISOString().slice(0,10);
+ document.getElementById("recordModal").classList.add("open");
+}
+function closeRecord(){document.getElementById("recordModal").classList.remove("open")}
+document.getElementById("recordForm").addEventListener("submit",e=>{
+ e.preventDefault();
+ if(!clients.length){alert("Add a client first.");return}
+ records.push({
+ id:nextRecord++,type:currentRecordType,
+ clientId:Number(document.getElementById("recordClient").value),
+ name:document.getElementById("recordName").value,
+ amount:Number(document.getElementById("recordAmount").value||0),
+ date:document.getElementById("recordDate").value,
+ status:document.getElementById("recordStatus").value,
+ assigned:document.getElementById("recordAssigned").value,
+ description:document.getElementById("recordDescription").value
+ });
+ save();closeRecord();renderRecords(currentRecordType);
+ alert("Record saved successfully.");
+});
+function renderRecords(type){
+ const f=document.getElementById(type+"Filter")?.value||"";
+ const list=records.filter(r=>r.type===type&&(!f||r.status===f));
+ document.getElementById(type+"Rows").innerHTML=list.length?list.map(r=>`
+ <tr><td><strong>${esc(clientName(r.clientId))}</strong></td>
+ <td>${esc(r.name)}<div class="muted">${esc(r.description)}</div></td>
+ <td>${money(r.amount)}</td><td>${esc(r.date||"-")}</td>
+ <td>${badge(r.status)}</td><td><button class="btn-danger" onclick="deleteRecord(${r.id},'${type}')">Delete</button></td></tr>`).join(""):`<tr><td colspan="6" class="empty">No records found. Click Add New to create one.</td></tr>`;
+}
+function deleteRecord(id,type){
+ if(!confirm("Delete this record?"))return;
+ records=records.filter(r=>r.id!==id);save();renderRecords(type);
+}
+
+// CSV EXPORT
+function exportCSV(){
+ const rows=[["Client","Email","Phone","Service","Fee KWD","Billing","Payment Terms","Status"],
+ ...clients.map(c=>[c.name,c.email,c.phone,c.service,c.fee,c.billing,c.terms,c.status])];
+ const csv=rows.map(row=>row.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\n");
+ const url=URL.createObjectURL(new Blob(["\uFEFF"+csv],{type:"text/csv;charset=utf-8"}));
+ const a=document.createElement("a");a.href=url;a.download="client-management.csv";a.click();URL.revokeObjectURL(url);
+}
+function globalSearch(){
+ const q=document.getElementById("globalSearch").value;
+ navigate("clients");
+ document.getElementById("clientSearch").value=q;
+ renderClients();
+}
+
+// INITIALISE
+renderAll();
+</script>
+</body>
+</html>

@@ -107,6 +107,9 @@ export default function AdminClientDetailPage({
   const [paymentTermDialogOpen, setPaymentTermDialogOpen] = useState(false);
   const [records, setRecords] = useState<any[]>([]);
   const [workStats, setWorkStats] = useState({ total: 0, finished: 0, pending: 0 });
+  const [monthInvoices, setMonthInvoices] = useState<any[]>([]);
+  const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
+  const [invoiceError, setInvoiceError] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
   const [showWorkDrawer, setShowWorkDrawer] = useState(false);
@@ -157,7 +160,7 @@ export default function AdminClientDetailPage({
     setLoading(true);
     setLoadError(null);
     try {
-      const [clientRes, outletRes, repRes, staffRes, invRes, statsRes, recordRes, reminderRes] =
+      const [clientRes, outletRes, repRes, staffRes, invRes, statsRes, recordRes, reminderRes, monthRes] =
         await Promise.all([
           fetch("/api/clients"),
           fetch(`/api/outlets?clientId=${encodeURIComponent(id)}`),
@@ -167,6 +170,7 @@ export default function AdminClientDetailPage({
           fetch(`/api/invoices/stats?client=${encodeURIComponent(id)}`),
           fetch(`/api/client-records?clientId=${encodeURIComponent(id)}`),
           fetch(`/api/client-reminders?clientId=${encodeURIComponent(id)}`),
+          fetch(`/api/work-invoices?clientId=${encodeURIComponent(id)}`),
         ]);
       const clientData = await clientRes.json();
       const outletData = await outletRes.json();
@@ -176,6 +180,7 @@ export default function AdminClientDetailPage({
       const statsData = await statsRes.json().catch(() => ({}));
       const recordData = await recordRes.json();
       const reminderData = await reminderRes.json().catch(() => ({}));
+      const monthData = await monthRes.json().catch(() => ({}));
       if (clientData.success) {
         const found = (clientData.clients as any[]).find((c) => c.id === id);
         if (!found) throw new Error("Client not found.");
@@ -200,6 +205,7 @@ export default function AdminClientDetailPage({
         setWorkStats({ total, finished, pending: Math.max(0, total - finished) });
       }
       if (recordData.success) setRecords(recordData.records ?? []);
+      if (monthData.success) setMonthInvoices(monthData.invoices ?? []);
       const loadedReminder = reminderData?.reminder ?? null;
       setReminder(loadedReminder);
       setReminderEnabled(Boolean(loadedReminder?.enabled));
@@ -746,6 +752,25 @@ export default function AdminClientDetailPage({
         ).padStart(2, "0")}`;
       })()
     : "";
+
+  async function workInvoiceAction(invoiceId: string, action: "close" | "send" | "reopen") {
+    setInvoiceBusy(invoiceId);
+    setInvoiceError(null);
+    try {
+      const res = await fetch(`/api/work-invoices/${invoiceId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || "Action failed");
+      await load();
+    } catch (err: any) {
+      setInvoiceError(err.message || "Action failed");
+    } finally {
+      setInvoiceBusy(null);
+    }
+  }
 
   return (
     <AppShell role="admin" title={client ? client.name : "Client"} hideHeader>
@@ -1518,6 +1543,82 @@ export default function AdminClientDetailPage({
               </button>
             </div>
           </div>
+
+          {monthInvoices.length > 0 && (
+            <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold text-slate-900">Monthly work invoices</h4>
+                <Link href="/admin/billing" className="text-[11px] font-semibold text-blue-700 hover:underline">
+                  View all in Billing →
+                </Link>
+              </div>
+              {invoiceError && <p className="mt-1 text-[11px] text-red-600">{invoiceError}</p>}
+              <div className="mt-2 space-y-1.5">
+                {monthInvoices.slice(0, 4).map((inv) => (
+                  <div
+                    key={inv.id}
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px]"
+                  >
+                    <span className="font-mono font-semibold text-slate-800">{inv.invoiceNo}</span>
+                    <span className="text-slate-500">
+                      {inv.periodStart} – {inv.periodEnd}
+                    </span>
+                    <span className="text-slate-400">{inv.lines?.length ?? 0} lines</span>
+                    <span className="font-bold text-slate-900">{formatMoney(Number(inv.total || 0))}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-semibold ${
+                        inv.status === "sent"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : inv.status === "closed"
+                            ? "bg-amber-100 text-amber-700"
+                            : "bg-blue-100 text-blue-700"
+                      }`}
+                    >
+                      {inv.notifyStatus === "queued" && inv.status === "closed" ? "Ready to send" : inv.status}
+                    </span>
+                    <div className="ml-auto flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/admin/billing/invoices/${inv.id}`}
+                        className="font-semibold text-slate-600 hover:text-blue-600"
+                      >
+                        Preview
+                      </Link>
+                      {inv.status === "open" && (
+                        <button
+                          type="button"
+                          disabled={invoiceBusy === inv.id}
+                          onClick={() => workInvoiceAction(inv.id, "close")}
+                          className="font-semibold text-blue-700 hover:underline disabled:opacity-50"
+                        >
+                          Complete
+                        </button>
+                      )}
+                      {inv.status === "closed" && (
+                        <button
+                          type="button"
+                          disabled={invoiceBusy === inv.id}
+                          onClick={() => workInvoiceAction(inv.id, "send")}
+                          className="font-semibold text-emerald-700 hover:underline disabled:opacity-50"
+                        >
+                          Send notice
+                        </button>
+                      )}
+                      {(inv.status === "closed" || inv.status === "sent") && (
+                        <button
+                          type="button"
+                          disabled={invoiceBusy === inv.id}
+                          onClick={() => workInvoiceAction(inv.id, "reopen")}
+                          className="font-semibold text-slate-500 hover:underline disabled:opacity-50"
+                        >
+                          Reopen
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {notificationSent && (
             <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">

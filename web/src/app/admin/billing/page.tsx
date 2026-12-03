@@ -18,7 +18,23 @@ type Client = {
   id: string;
   name: string;
   billingCycleDay?: number | null;
+  billingType?: string | null;
+  baseFee?: string | number | null;
   archivedAt?: string | null;
+};
+
+type WorkInvoice = {
+  id: string;
+  clientId: string;
+  clientName: string;
+  invoiceNo: string;
+  billMonth: string;
+  periodStart: string;
+  periodEnd: string;
+  status: "open" | "closed" | "sent" | "void";
+  total: string | number;
+  lines: unknown[];
+  notifyStatus: string;
 };
 
 type RecordRow = {
@@ -73,6 +89,13 @@ function inRange(value: string | undefined, from: string, to: string) {
   if (!from && !to) return true;
   if (!value) return false;
   return (!from || value >= from) && (!to || value <= to);
+}
+
+/** The monthly base fee is billed once per client alongside their work lines. */
+function baseFee(client: Client | undefined) {
+  if (!client || client.billingType !== "monthly") return 0;
+  const fee = Number(client.baseFee || 0);
+  return Number.isFinite(fee) ? fee : 0;
 }
 
 function Sparkline({ values, color }: { values: number[]; color: string }) {
@@ -131,6 +154,58 @@ export default function AdminBillingPage() {
   const [clientFilter, setClientFilter] = useState("");
   const [sort, setSort] = useState("date");
   const [search, setSearch] = useState("");
+  const [tab, setTab] = useState<"payments" | "invoices">("payments");
+  const [workInvoices, setWorkInvoices] = useState<WorkInvoice[]>([]);
+  const [busyInvoice, setBusyInvoice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  async function loadInvoices() {
+    const res = await fetch("/api/work-invoices");
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) setWorkInvoices(data.invoices ?? []);
+  }
+
+  async function invoiceAction(id: string, action: "close" | "send" | "reopen") {
+    setBusyInvoice(id);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/work-invoices/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || "Action failed");
+      await loadInvoices();
+    } catch (err: any) {
+      setActionError(err.message || "Action failed");
+    } finally {
+      setBusyInvoice(null);
+    }
+  }
+
+  async function generateInvoices() {
+    setBusyInvoice("generate");
+    setActionError(null);
+    try {
+      for (const client of clients.filter((c) => !c.archivedAt)) {
+        const res = await fetch("/api/work-invoices", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clientId: client.id }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || "Failed to generate invoices");
+        }
+      }
+      await loadInvoices();
+    } catch (err: any) {
+      setActionError(err.message || "Failed to generate invoices");
+    } finally {
+      setBusyInvoice(null);
+    }
+  }
 
   async function load() {
     setLoading(true);
@@ -147,6 +222,7 @@ export default function AdminBillingPage() {
       }
       setClients(clientsData.clients ?? []);
       setRecords(recordsData.records ?? []);
+      await loadInvoices().catch(() => undefined);
     } catch (err: any) {
       setLoadError(err.message || "Failed to load payments.");
     } finally {
@@ -156,6 +232,7 @@ export default function AdminBillingPage() {
 
   useEffect(() => {
     load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const summaries = useMemo(() => {
@@ -163,7 +240,7 @@ export default function AdminBillingPage() {
       const own = records.filter((r) => r.clientId === client.id);
       const work = own.filter((r) => r.type === "service" && r.status !== "cancelled");
       const payments = own.filter((r) => r.type === "payment");
-      const billed = work.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+      const billed = work.reduce((sum, r) => sum + Number(r.amount || 0), 0) + baseFee(client);
       const paid = payments
         .filter((r) => r.status === "paid")
         .reduce((sum, r) => sum + Number(r.amount || 0), 0);
@@ -252,7 +329,9 @@ export default function AdminBillingPage() {
     const payments = records.filter(
       (r) => r.type === "payment" && inRange(day(r.recordDate || r.createdAt), from, to)
     );
-    const billed = work.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+    const billed =
+      work.reduce((sum, r) => sum + Number(r.amount || 0), 0) +
+      clients.reduce((sum, client) => sum + baseFee(client), 0);
     const paid = payments
       .filter((r) => r.status === "paid")
       .reduce((sum, r) => sum + Number(r.amount || 0), 0);
@@ -265,7 +344,7 @@ export default function AdminBillingPage() {
       const clientPaid = payments
         .filter((r) => r.clientId === client.id && r.status === "paid")
         .reduce((s, r) => s + Number(r.amount || 0), 0);
-      return sum + Math.max(0, clientBilled - clientPaid);
+      return sum + Math.max(0, clientBilled + baseFee(client) - clientPaid);
     }, 0);
     const discount = work.reduce((sum, r) => {
       const base = Number(r.quantity || 0) * Number(r.rate || 0);
@@ -366,6 +445,25 @@ export default function AdminBillingPage() {
           </div>
         )}
 
+        <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-slate-200">
+          {(["payments", "invoices"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTab(t)}
+              className={`px-4 py-2 text-xs font-semibold ${
+                tab === t
+                  ? "border-b-2 border-blue-600 text-blue-700"
+                  : "border-b-2 border-transparent text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              {t === "payments" ? "Payments" : "Work Invoices"}
+            </button>
+          ))}
+        </div>
+
+        {tab === "payments" && (
+          <>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard
             label="Total Billed"
@@ -503,6 +601,150 @@ export default function AdminBillingPage() {
             </table>
           </div>
         </div>
+          </>
+        )}
+
+        {tab === "invoices" && (
+          <section>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Monthly work invoices</h2>
+                <p className="text-[11px] text-slate-500">
+                  Work lines are added date-wise. The month&apos;s invoice completes at cut-off, then you send the client notice manually.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadInvoices}
+                  className="dc-btn h-9"
+                  title="Refresh invoices"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={generateInvoices}
+                  disabled={busyInvoice === "generate"}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white disabled:opacity-50"
+                >
+                  <FileText className="h-4 w-4" />
+                  {busyInvoice === "generate" ? "Generating…" : "Generate this month"}
+                </button>
+              </div>
+            </div>
+
+            {actionError && (
+              <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
+                {actionError}
+              </div>
+            )}
+
+            <div className="dc-card overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[820px] text-left text-sm">
+                  <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-3 font-semibold">Invoice #</th>
+                      <th className="px-4 py-3 font-semibold">Client</th>
+                      <th className="px-4 py-3 font-semibold">Period</th>
+                      <th className="px-4 py-3 text-right font-semibold">Lines</th>
+                      <th className="px-4 py-3 text-right font-semibold">Total</th>
+                      <th className="px-4 py-3 font-semibold">Status</th>
+                      <th className="px-4 py-3 text-right font-semibold">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {workInvoices.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                          No work invoices yet. Click “Generate this month”.
+                        </td>
+                      </tr>
+                    ) : (
+                      workInvoices.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-slate-50">
+                          <td className="px-4 py-3 font-mono text-xs text-slate-600">{inv.invoiceNo}</td>
+                          <td className="px-4 py-3">
+                            <Link
+                              href={`/admin/clients/${inv.clientId}#client-records`}
+                              className="font-semibold text-slate-900 hover:text-blue-600 hover:underline"
+                            >
+                              {inv.clientName}
+                            </Link>
+                            <div className="text-[10px] text-slate-400">{inv.billMonth}</div>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            {inv.periodStart} – {inv.periodEnd}
+                          </td>
+                          <td className="px-4 py-3 text-right text-slate-600">{inv.lines?.length ?? 0}</td>
+                          <td className="px-4 py-3 text-right font-semibold text-slate-900">
+                            {money(Number(inv.total || 0))}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`dc-chip ${
+                                inv.status === "sent"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : inv.status === "closed"
+                                    ? "bg-amber-100 text-amber-700"
+                                    : "bg-blue-100 text-blue-700"
+                              }`}
+                            >
+                              {inv.notifyStatus === "queued" && inv.status === "closed"
+                                ? "Ready to send"
+                                : inv.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              <Link
+                                href={`/admin/billing/invoices/${inv.id}`}
+                                className="text-xs font-semibold text-slate-600 hover:text-blue-600"
+                              >
+                                Preview
+                              </Link>
+                              {inv.status === "open" && (
+                                <button
+                                  type="button"
+                                  disabled={busyInvoice === inv.id}
+                                  onClick={() => invoiceAction(inv.id, "close")}
+                                  className="text-xs font-semibold text-blue-700 hover:underline disabled:opacity-50"
+                                >
+                                  Complete
+                                </button>
+                              )}
+                              {(inv.status === "closed" || inv.status === "sent") && (
+                                <button
+                                  type="button"
+                                  disabled={busyInvoice === inv.id}
+                                  onClick={() => invoiceAction(inv.id, "reopen")}
+                                  className="text-xs font-semibold text-slate-500 hover:underline disabled:opacity-50"
+                                >
+                                  Reopen
+                                </button>
+                              )}
+                              {inv.status === "closed" && (
+                                <button
+                                  type="button"
+                                  disabled={busyInvoice === inv.id}
+                                  onClick={() => invoiceAction(inv.id, "send")}
+                                  className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+                                >
+                                  Send notice
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
       </div>
     </AppShell>
   );

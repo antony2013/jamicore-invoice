@@ -112,6 +112,19 @@ All of them default to **dry-run** and print what they would delete; the
 `--apply` / `--delete` flag is required to actually mutate data. Run a
 dry-run first after any schema change.
 
+### 5.3 HTTP cron endpoints
+
+Both are GET/POST and accept `x-cron-secret: <CRON_SECRET>` (an admin session
+also works for manual test runs):
+
+| Endpoint | Cadence | What it does |
+|---|---|---|
+| `/api/cron/payment-reminders` | daily | Sends due payment reminders |
+| `/api/cron/monthly-invoices` | daily (00:15 Asia/Kuwait) | Opens the new month's work invoice, completes invoices whose cut-off period ended, and queues their client notice |
+
+The monthly invoice notice is **never auto-sent**: an admin clicks
+`Send notice` in Billing → Work Invoices (or the client's Client records).
+
 ## 6. Rollback and restore drill
 
 ### 6.1 Application rollback (bad deploy, schema unchanged)

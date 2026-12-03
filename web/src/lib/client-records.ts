@@ -12,11 +12,20 @@ export const CLIENT_RECORD_STATUSES = [
   "pending",
   "active",
   "paid",
+  "partial",
+  "advanced",
   "completed",
   "overdue",
   "cancelled",
 ] as const;
 export type ClientRecordStatus = (typeof CLIENT_RECORD_STATUSES)[number];
+
+/** Payment statuses that mean money actually arrived (reduce the balance). */
+export const RECEIVED_PAYMENT_STATUSES = ["paid", "partial", "advanced"] as const;
+
+export function isReceivedPayment(status?: string | null): boolean {
+  return (RECEIVED_PAYMENT_STATUSES as readonly string[]).includes(status ?? "");
+}
 
 export const CLIENT_RECORD_TYPE_LABELS: Record<string, string> = {
   service: "Service",
@@ -34,6 +43,8 @@ export const CLIENT_RECORD_STATUS_LABELS: Record<string, string> = {
   pending: "Pending",
   active: "Active",
   paid: "Paid",
+  partial: "Partial",
+  advanced: "Advanced",
   completed: "Completed",
   overdue: "Overdue",
   cancelled: "Cancelled",

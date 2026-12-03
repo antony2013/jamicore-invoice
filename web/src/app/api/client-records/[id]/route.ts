@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { clientRecords } from "@/db/schema";
 import { CLIENT_RECORD_STATUSES } from "@/lib/client-records";
+import { assertWorkMonthOpen } from "@/lib/work-invoices";
 import { requireAdmin } from "@/lib/session";
 import { writeAudit, getClientIp } from "@/lib/audit";
 import { handleRouteError } from "@/lib/http-errors";
@@ -48,6 +49,12 @@ export async function PATCH(
     }
 
     const d = parsed.data;
+    if (existing.type === "service") {
+      await assertWorkMonthOpen(
+        existing.clientId,
+        d.recordDate !== undefined ? d.recordDate || null : existing.recordDate
+      );
+    }
     const patch: Record<string, unknown> = {};
     if (d.title !== undefined) patch.title = d.title;
     if (d.amount !== undefined) patch.amount = String(d.amount);
@@ -107,6 +114,9 @@ export async function DELETE(
     });
     if (!record) {
       return NextResponse.json({ error: "Record not found" }, { status: 404 });
+    }
+    if (record.type === "service") {
+      await assertWorkMonthOpen(record.clientId, record.recordDate);
     }
 
     await db.transaction(async (tx) => {
