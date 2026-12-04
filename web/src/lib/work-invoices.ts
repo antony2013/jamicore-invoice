@@ -233,7 +233,10 @@ export async function closeInvoice(id: string, actorId?: string | null) {
     where: eq(workInvoices.id, id),
   });
   if (!row) throw new NotFoundError("Invoice not found");
-  if (row.status !== "open") throw new BadRequestError("Only open invoices can be completed");
+  // Idempotent: a repeated "Complete" (double click / stale tab) returns the
+  // invoice already closed instead of failing with a noisy 400.
+  if (row.status === "closed" || row.status === "sent") return row;
+  if (row.status !== "open") throw new BadRequestError("Void invoice cannot be completed");
   const client = await db.query.clients.findFirst({
     where: eq(clients.id, row.clientId),
     columns: { id: true, name: true, billingCycleDay: true, billingType: true, baseFee: true },
@@ -269,6 +272,7 @@ export async function closeInvoice(id: string, actorId?: string | null) {
 export async function reopenInvoice(id: string, actorId?: string | null) {
   const row = await db.query.workInvoices.findFirst({ where: eq(workInvoices.id, id) });
   if (!row) throw new NotFoundError("Invoice not found");
+  if (row.status === "open") return row;
   if (row.status === "void") throw new BadRequestError("Void invoice cannot be reopened");
   const [updated] = await db
     .update(workInvoices)
@@ -353,8 +357,9 @@ export function notificationBody(invoice: {
 export async function sendInvoiceNotification(id: string, actor: { id: string; name: string }) {
   const row = await db.query.workInvoices.findFirst({ where: eq(workInvoices.id, id) });
   if (!row) throw new NotFoundError("Invoice not found");
+  // Already sent: treat a repeated request as a no-op, not an error.
+  if (row.status === "sent" || row.notifyStatus === "sent") return row;
   if (row.status !== "closed") throw new BadRequestError("Complete the invoice before sending");
-  if (row.notifyStatus === "sent") throw new BadRequestError("Invoice notification already sent");
   const body = notificationBody(row);
   await db.transaction(async (tx) => {
     await tx.insert(clientMessages).values({

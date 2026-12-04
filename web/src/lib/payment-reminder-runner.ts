@@ -7,6 +7,7 @@ import {
   clients,
 } from "@/db/schema";
 import { computeDueDate, dateKey } from "@/lib/payment-due";
+import { isReceivedPayment } from "@/lib/client-records";
 
 function money(value: number) {
   return `${value.toLocaleString("en-US", { maximumFractionDigits: 3 })} KWD`;
@@ -60,7 +61,7 @@ export async function runPaymentReminders(clientId?: string) {
       .filter((r) => r.type === "service" && r.status !== "cancelled")
       .reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const amountPaid = records
-      .filter((r) => r.type === "payment" && r.status === "paid")
+      .filter((r) => r.type === "payment" && isReceivedPayment(r.status))
       .reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const balance = Math.max(0, grandTotal - amountPaid);
     if (balance <= 0) continue;

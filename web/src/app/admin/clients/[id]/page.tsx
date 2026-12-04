@@ -1,13 +1,16 @@
 "use client";
 import { shortInvoiceId } from "@/lib/utils";
 
-import { use, useEffect, useRef, useState } from "react";
+import { Fragment, use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
   BellRing,
   Building2,
+  Check,
   ChevronDown,
+  Eye,
+  EyeOff,
   FileBarChart,
   FileText,
   MessageSquare,
@@ -17,12 +20,18 @@ import {
   Settings2,
   Store,
   Trash2,
+  X,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import CustomCycleInput from "@/components/CustomCycleInput";
 import PaymentTermDialog from "@/components/PaymentTermDialog";
 import WorkDetailsDrawer from "@/components/WorkDetailsDrawer";
-import { CLIENT_RECORD_STATUSES, CLIENT_RECORD_STATUS_LABELS } from "@/lib/client-records";
+import InvoicePreviewCard from "@/components/InvoicePreviewCard";
+import {
+  CLIENT_RECORD_STATUSES,
+  CLIENT_RECORD_STATUS_LABELS,
+  isReceivedPayment,
+} from "@/lib/client-records";
 import { computeDueDate } from "@/lib/payment-due";
 import { billingCycleLabel } from "@/lib/billing-cycle";
 import {
@@ -108,6 +117,8 @@ export default function AdminClientDetailPage({
   const [records, setRecords] = useState<any[]>([]);
   const [workStats, setWorkStats] = useState({ total: 0, finished: 0, pending: 0 });
   const [monthInvoices, setMonthInvoices] = useState<any[]>([]);
+  const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
+  const [showInvoicePreview, setShowInvoicePreview] = useState(true);
   const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
@@ -116,7 +127,6 @@ export default function AdminClientDetailPage({
 
   // Client Records doubles as the old Payment page: work details, payments,
   // notifications and the automatic reminder all live in this one section.
-  const [showPaymentForm, setShowPaymentForm] = useState(false);
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [payDraft, setPayDraft] = useState({
@@ -440,7 +450,7 @@ export default function AdminClientDetailPage({
   }
 
   function openNotificationForm(kind: string) {
-    const summary = `Grand Total ${formatMoney(grandTotal)} · Amount Paid ${formatMoney(amountPaid)} · Balance Due ${formatMoney(balanceDue)}.`;
+    const summary = `Grand Total ${formatMoney(payableTotal)} · Amount Paid ${formatMoney(amountPaid)} · Balance Due ${formatMoney(balanceDue)}.`;
     const draft =
       kind === "payment_reminder"
         ? `Payment reminder: your balance due is ${formatMoney(balanceDue)}. ${summary}`
@@ -510,14 +520,13 @@ export default function AdminClientDetailPage({
           type: "payment",
           title: payDraft.title.trim() || "Payment received",
           amount: Number(payDraft.amount) || 0,
-          recordDate: payDraft.recordDate || null,
+          recordDate: payDraft.recordDate || new Date().toISOString().slice(0, 10),
           status: payDraft.status,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not save payment.");
       setPayDraft({ title: "", amount: "0", recordDate: "", status: "paid" });
-      setShowPaymentForm(false);
       await load();
     } catch (err: any) {
       setPaymentError(err.message || "Could not save payment.");
@@ -552,8 +561,8 @@ export default function AdminClientDetailPage({
   const editAmount =
     Math.max(0, editNet - editOverall) + (editNet * Number(workDraft.taxPercent || 0)) / 100;
 
-  async function saveWorkEdit(e: React.FormEvent) {
-    e.preventDefault();
+  async function saveWorkEdit(e?: React.FormEvent) {
+    e?.preventDefault();
     if (!editingWorkId) return;
     setSavingWork(true);
     setWorkError(null);
@@ -699,20 +708,29 @@ export default function AdminClientDetailPage({
         new Date(a.recordDate || a.createdAt).getTime()
     );
   const paidTotal = paymentRecords
-    .filter((r) => r.status === "paid")
+    .filter((r) => isReceivedPayment(r.status))
     .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+  const baseFeeValue = client?.billingType === "monthly" ? Number(client?.baseFee || 0) : 0;
+  const payableTotal = grandTotal + baseFeeValue;
   const amountPaid = paidTotal;
-  const balanceDue = Math.max(0, grandTotal - amountPaid);
+  const balanceDue = Math.max(0, payableTotal - amountPaid);
   const paymentStatus =
-    grandTotal <= 0
+    payableTotal <= 0
       ? amountPaid > 0
         ? "Advance Paid"
         : "Unpaid"
-      : amountPaid >= grandTotal - 0.0005
+      : amountPaid >= payableTotal - 0.0005
         ? "Paid"
         : amountPaid > 0
           ? "Partially Paid"
           : "Unpaid";
+
+  const activeInvoice =
+    monthInvoices.find((inv) => inv.id === activeInvoiceId) ?? monthInvoices[0] ?? null;
+  const billingLabel = client?.billingType?.startsWith("custom:")
+    ? "Custom cycle"
+    : BILLING_TYPE_LABELS[client?.billingType] ?? "Monthly";
+  const baseFeeLabel = formatMoney(baseFeeValue);
 
   const notificationLabels: Record<string, string> = {
     payment_update: "Payment update",
@@ -753,6 +771,28 @@ export default function AdminClientDetailPage({
       })()
     : "";
 
+  async function generateMonthInvoice() {
+    setInvoiceBusy("new");
+    setInvoiceError(null);
+    try {
+      const res = await fetch("/api/work-invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientId: id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Could not generate the invoice.");
+      }
+      if (data.invoice?.id) setActiveInvoiceId(data.invoice.id);
+      await load();
+    } catch (err: any) {
+      setInvoiceError(err.message || "Could not generate the invoice.");
+    } finally {
+      setInvoiceBusy(null);
+    }
+  }
+
   async function workInvoiceAction(invoiceId: string, action: "close" | "send" | "reopen") {
     setInvoiceBusy(invoiceId);
     setInvoiceError(null);
@@ -767,6 +807,9 @@ export default function AdminClientDetailPage({
       await load();
     } catch (err: any) {
       setInvoiceError(err.message || "Action failed");
+      // The invoice may have been completed in another tab; refresh so the
+      // buttons and preview show the real current state.
+      await load().catch(() => undefined);
     } finally {
       setInvoiceBusy(null);
     }
@@ -1544,84 +1587,21 @@ export default function AdminClientDetailPage({
             </div>
           </div>
 
-          {monthInvoices.length > 0 && (
-            <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50/50 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h4 className="text-xs font-bold text-slate-900">Monthly work invoices</h4>
-                <Link href="/admin/billing" className="text-[11px] font-semibold text-blue-700 hover:underline">
-                  View all in Billing →
-                </Link>
-              </div>
-              {invoiceError && <p className="mt-1 text-[11px] text-red-600">{invoiceError}</p>}
-              <div className="mt-2 space-y-1.5">
-                {monthInvoices.slice(0, 4).map((inv) => (
-                  <div
-                    key={inv.id}
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-[11px]"
-                  >
-                    <span className="font-mono font-semibold text-slate-800">{inv.invoiceNo}</span>
-                    <span className="text-slate-500">
-                      {inv.periodStart} – {inv.periodEnd}
-                    </span>
-                    <span className="text-slate-400">{inv.lines?.length ?? 0} lines</span>
-                    <span className="font-bold text-slate-900">{formatMoney(Number(inv.total || 0))}</span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-semibold ${
-                        inv.status === "sent"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : inv.status === "closed"
-                            ? "bg-amber-100 text-amber-700"
-                            : "bg-blue-100 text-blue-700"
-                      }`}
-                    >
-                      {inv.notifyStatus === "queued" && inv.status === "closed" ? "Ready to send" : inv.status}
-                    </span>
-                    <div className="ml-auto flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/admin/billing/invoices/${inv.id}`}
-                        className="font-semibold text-slate-600 hover:text-blue-600"
-                      >
-                        Preview
-                      </Link>
-                      {inv.status === "open" && (
-                        <button
-                          type="button"
-                          disabled={invoiceBusy === inv.id}
-                          onClick={() => workInvoiceAction(inv.id, "close")}
-                          className="font-semibold text-blue-700 hover:underline disabled:opacity-50"
-                        >
-                          Complete
-                        </button>
-                      )}
-                      {inv.status === "closed" && (
-                        <button
-                          type="button"
-                          disabled={invoiceBusy === inv.id}
-                          onClick={() => workInvoiceAction(inv.id, "send")}
-                          className="font-semibold text-emerald-700 hover:underline disabled:opacity-50"
-                        >
-                          Send notice
-                        </button>
-                      )}
-                      {(inv.status === "closed" || inv.status === "sent") && (
-                        <button
-                          type="button"
-                          disabled={invoiceBusy === inv.id}
-                          onClick={() => workInvoiceAction(inv.id, "reopen")}
-                          className="font-semibold text-slate-500 hover:underline disabled:opacity-50"
-                        >
-                          Reopen
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-500">
+              Client Base payment
+              <span className="ml-1.5 text-xs font-bold text-slate-900">{baseFeeLabel}</span>
+            </span>
+            <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700">
+              {billingLabel}
+            </span>
+            <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700">
+              {formatPaymentTerms(client?.paymentTerms)}
+            </span>
+          </div>
 
           {notificationSent && (
-            <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">
+            <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">
               Payment notification sent to {client?.name ?? "the client"}.
             </div>
           )}
@@ -1629,7 +1609,7 @@ export default function AdminClientDetailPage({
           {showNotificationForm && (
             <form
               onSubmit={sendNotification}
-              className="mb-3 space-y-2 rounded-xl border border-blue-200 bg-white p-3"
+              className="mt-3 space-y-2 rounded-xl border border-blue-200 bg-white p-3"
             >
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-bold text-slate-800">
@@ -1676,389 +1656,646 @@ export default function AdminClientDetailPage({
             </form>
           )}
 
-          <div className="rounded-xl border border-slate-200 bg-white p-4">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              <div className="rounded-lg bg-slate-50 px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Subtotal
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-slate-900">
-                  {formatMoney(subtotal)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-slate-50 px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Discount
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-slate-900">
-                  {formatMoney(discountTotal)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-slate-50 px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                  Tax
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-slate-900">
-                  {formatMoney(taxTotal)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-blue-50 px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-600">
-                  Grand Total
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-blue-800">
-                  {formatMoney(grandTotal)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-emerald-50 px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-600">
-                  Amount Paid
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-emerald-800">
-                  {formatMoney(amountPaid)}
-                </div>
-              </div>
-              <div className="rounded-lg bg-amber-50 px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-amber-600">
-                  Balance Due
-                </div>
-                <div className="mt-0.5 text-xs font-bold text-amber-800">
-                  {formatMoney(balanceDue)}
-                </div>
-                <div className="mt-0.5 text-[10px] font-semibold text-slate-600">
-                  {paymentStatus}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-3 rounded-xl border border-slate-200 bg-white p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h4 className="text-sm font-bold text-slate-900">Auto payment reminder</h4>
-                <p className="text-[11px] text-slate-500">
-                  Remind this client a chosen number of days before the due date.
-                </p>
-              </div>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={reminderEnabled}
-                  onChange={(e) => setReminderEnabled(e.target.checked)}
-                  className="h-4 w-4 accent-blue-600"
-                />
-                Enabled
-              </label>
-            </div>
-            <form onSubmit={saveReminder} className="mt-3 flex flex-wrap items-end gap-2">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                  Days before due date
-                </label>
-                <select
-                  value={reminderDays}
-                  onChange={(e) => setReminderDays(Number(e.target.value))}
-                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
-                >
-                  {[1, 2, 3, 5, 7, 10, 15, 30].map((d) => (
-                    <option key={d} value={d}>
-                      {d} day{d === 1 ? "" : "s"}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="submit"
-                disabled={savingReminder}
-                className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-              >
-                {savingReminder ? "Saving…" : "Save reminder"}
-              </button>
-              <div className="ml-auto text-[11px] text-slate-500">
-                {dueDate ? `Due ${dueDate.toISOString().slice(0, 10)}` : "Due date unavailable"}
-                {reminderDate ? ` · Reminder ${reminderDate.toISOString().slice(0, 10)}` : ""}
-                {reminder?.lastSentKey ? ` · Last sent ${reminder.lastSentKey}` : ""}
-              </div>
-            </form>
-            {reminderError && <p className="mt-2 text-xs text-red-600">{reminderError}</p>}
-          </div>
-
           {recordError && (
             <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2 text-[11px] text-red-700">
               {recordError}
             </div>
           )}
 
-          <h4 className="mb-2 mt-6 text-sm font-bold text-slate-900">Work Details</h4>
-          {editingWorkId && (
-            <form
-              onSubmit={saveWorkEdit}
-              className="mb-3 rounded-xl border border-blue-200 bg-white p-3"
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-900">Edit work item</span>
-                <span className="text-[11px] text-slate-500">
-                  Amount: {formatMoney(editAmount)}
+          <div className="mt-3 grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
+            {/* Left panel: editable work details + payment summary */}
+            <div className="min-w-0 rounded-xl border border-slate-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Work Details</h4>
+                  <p className="text-[11px] text-slate-500">Client work items and payment summary</p>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    paymentStatus === "Paid"
+                      ? "bg-emerald-100 text-emerald-700"
+                      : paymentStatus === "Unpaid"
+                        ? "bg-slate-100 text-slate-600"
+                        : "bg-amber-100 text-amber-700"
+                  }`}
+                >
+                  {paymentStatus}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <select
-                  value={workDraft.workCategory}
-                  onChange={(e) =>
-                    setWorkDraft((p) => ({ ...p, workCategory: e.target.value }))
-                  }
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                >
-                  {WORK_CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={workDraft.title}
-                  onChange={(e) => setWorkDraft((p) => ({ ...p, title: e.target.value }))}
-                  placeholder="Description"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  step="0.001"
-                  value={workDraft.quantity}
-                  onChange={(e) => setWorkDraft((p) => ({ ...p, quantity: e.target.value }))}
-                  placeholder="Qty"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  step="0.001"
-                  value={workDraft.rate}
-                  onChange={(e) => setWorkDraft((p) => ({ ...p, rate: e.target.value }))}
-                  placeholder="Rate (KWD)"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  value={workDraft.discountPercent}
-                  onChange={(e) =>
-                    setWorkDraft((p) => ({ ...p, discountPercent: e.target.value }))
-                  }
-                  placeholder="Discount %"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  value={workDraft.overallDiscountPercent}
-                  onChange={(e) =>
-                    setWorkDraft((p) => ({ ...p, overallDiscountPercent: e.target.value }))
-                  }
-                  placeholder="Total discount %"
-                  title="Total discount applied to the whole work"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  step="0.001"
-                  value={workDraft.overallDiscountAmount}
-                  onChange={(e) =>
-                    setWorkDraft((p) => ({ ...p, overallDiscountAmount: e.target.value }))
-                  }
-                  placeholder="Total discount KWD"
-                  title="Fixed total discount in KWD"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.1"
-                  value={workDraft.taxPercent}
-                  onChange={(e) =>
-                    setWorkDraft((p) => ({ ...p, taxPercent: e.target.value }))
-                  }
-                  placeholder="Tax %"
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <input
-                  type="date"
-                  value={workDraft.recordDate}
-                  onChange={(e) => setWorkDraft((p) => ({ ...p, recordDate: e.target.value }))}
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                />
-                <select
-                  value={workDraft.status}
-                  onChange={(e) => setWorkDraft((p) => ({ ...p, status: e.target.value }))}
-                  className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                >
-                  {CLIENT_RECORD_STATUSES.map((s) => (
-                    <option key={s} value={s}>
-                      {CLIENT_RECORD_STATUS_LABELS[s]}
-                    </option>
-                  ))}
-                </select>
+
+              <div className="p-4">
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                  <table className="w-full min-w-[520px] text-[11px]">
+                    <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                      <tr>
+                        <th className="px-2 py-2 text-left font-semibold">Category</th>
+                        <th className="px-2 py-2 text-left font-semibold">Description</th>
+                        <th className="px-1.5 py-2 text-right font-semibold">Qty</th>
+                        <th className="px-1.5 py-2 text-right font-semibold">Rate</th>
+                        <th className="px-1.5 py-2 text-right font-semibold">Disc %</th>
+                        <th className="px-1.5 py-2 text-right font-semibold">Tax %</th>
+                        <th className="px-2 py-2 text-right font-semibold">Amount</th>
+                        <th className="px-1.5 py-2 text-right font-semibold">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {workRecords.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-3 py-8 text-center text-slate-400">
+                            {loading
+                              ? "Loading work details…"
+                              : "No work items yet. Use Add Work Item to create one."}
+                          </td>
+                        </tr>
+                      ) : (
+                        workRecords.map((r) =>
+                          editingWorkId === r.id ? (
+                            <Fragment key={r.id}>
+                              <tr className="bg-blue-50/60">
+                                <td className="px-1.5 py-1.5">
+                                  <select
+                                    value={workDraft.workCategory}
+                                    onChange={(e) =>
+                                      setWorkDraft((p) => ({ ...p, workCategory: e.target.value }))
+                                    }
+                                    className="w-full min-w-[72px] rounded border border-blue-300 bg-white px-1 py-1 text-[11px] outline-none"
+                                  >
+                                    {WORK_CATEGORIES.map((c) => (
+                                      <option key={c} value={c}>
+                                        {c}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    value={workDraft.title}
+                                    onChange={(e) =>
+                                      setWorkDraft((p) => ({ ...p, title: e.target.value }))
+                                    }
+                                    placeholder="Description"
+                                    className="w-full min-w-[76px] rounded border border-blue-300 bg-white px-1.5 py-1 text-[11px] outline-none"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.001"
+                                    value={workDraft.quantity}
+                                    onChange={(e) =>
+                                      setWorkDraft((p) => ({ ...p, quantity: e.target.value }))
+                                    }
+                                    className="w-[52px] rounded border border-blue-300 bg-white px-1 py-1 text-right text-[11px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.001"
+                                    value={workDraft.rate}
+                                    onChange={(e) =>
+                                      setWorkDraft((p) => ({ ...p, rate: e.target.value }))
+                                    }
+                                    className="w-[68px] rounded border border-blue-300 bg-white px-1 py-1 text-right text-[11px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.1"
+                                    value={workDraft.discountPercent}
+                                    onChange={(e) =>
+                                      setWorkDraft((p) => ({
+                                        ...p,
+                                        discountPercent: e.target.value,
+                                      }))
+                                    }
+                                    className="w-[46px] rounded border border-blue-300 bg-white px-1 py-1 text-right text-[11px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  />
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.1"
+                                    value={workDraft.taxPercent}
+                                    onChange={(e) =>
+                                      setWorkDraft((p) => ({ ...p, taxPercent: e.target.value }))
+                                    }
+                                    className="w-[42px] rounded border border-blue-300 bg-white px-1 py-1 text-right text-[11px] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                  />
+                                </td>
+                                <td className="px-2 py-1.5 text-right font-semibold text-slate-900">
+                                  {formatMoney(editAmount)}
+                                </td>
+                                <td className="px-1.5 py-1.5">
+                                  <div className="flex justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => saveWorkEdit()}
+                                      disabled={savingWork}
+                                      title="Save changes"
+                                      className="rounded bg-blue-600 p-1.5 text-white hover:bg-blue-700 disabled:opacity-50"
+                                    >
+                                      <Check className="h-3.5 w-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingWorkId(null);
+                                        setWorkError(null);
+                                      }}
+                                      title="Cancel"
+                                      className="rounded border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-100"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                              <tr className="bg-blue-50/30">
+                                <td colSpan={8} className="px-2 pb-2">
+                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] font-semibold text-slate-500">
+                                    <label className="flex items-center gap-1">
+                                      Date
+                                      <input
+                                        type="date"
+                                        value={workDraft.recordDate}
+                                        onChange={(e) =>
+                                          setWorkDraft((p) => ({
+                                            ...p,
+                                            recordDate: e.target.value,
+                                          }))
+                                        }
+                                        className="rounded border border-blue-200 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-700 outline-none"
+                                      />
+                                    </label>
+                                    <label className="flex items-center gap-1">
+                                      Status
+                                      <select
+                                        value={workDraft.status}
+                                        onChange={(e) =>
+                                          setWorkDraft((p) => ({ ...p, status: e.target.value }))
+                                        }
+                                        className="rounded border border-blue-200 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-700 outline-none"
+                                      >
+                                        {CLIENT_RECORD_STATUSES.map((s) => (
+                                          <option key={s} value={s}>
+                                            {CLIENT_RECORD_STATUS_LABELS[s]}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                    <label className="flex items-center gap-1">
+                                      Total disc %
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.1"
+                                        value={workDraft.overallDiscountPercent}
+                                        onChange={(e) =>
+                                          setWorkDraft((p) => ({
+                                            ...p,
+                                            overallDiscountPercent: e.target.value,
+                                          }))
+                                        }
+                                        className="w-14 rounded border border-blue-200 bg-white px-1.5 py-1 text-right text-[11px] font-normal text-slate-700 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                      />
+                                    </label>
+                                    <label className="flex items-center gap-1">
+                                      Total disc KWD
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.001"
+                                        value={workDraft.overallDiscountAmount}
+                                        onChange={(e) =>
+                                          setWorkDraft((p) => ({
+                                            ...p,
+                                            overallDiscountAmount: e.target.value,
+                                          }))
+                                        }
+                                        className="w-20 rounded border border-blue-200 bg-white px-1.5 py-1 text-right text-[11px] font-normal text-slate-700 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                      />
+                                    </label>
+                                    {workError && <span className="text-red-600">{workError}</span>}
+                                  </div>
+                                </td>
+                              </tr>
+                            </Fragment>
+                          ) : (
+                            <tr key={r.id}>
+                              <td className="px-2 py-1.5 font-medium text-slate-800">
+                                {r.workCategory || "—"}
+                              </td>
+                              <td className="px-2 py-1.5 text-slate-700">{r.title}</td>
+                              <td className="px-1.5 py-1.5 text-right">
+                                {Number(r.quantity || 0).toFixed(3)}
+                              </td>
+                              <td className="px-1.5 py-1.5 text-right">
+                                {formatMoney(Number(r.rate || 0))}
+                              </td>
+                              <td className="px-1.5 py-1.5 text-right">
+                                {Number(r.discountPercent || 0)}%
+                              </td>
+                              <td className="px-1.5 py-1.5 text-right">
+                                {Number(r.taxPercent || 0)}%
+                              </td>
+                              <td className="px-2 py-1.5 text-right font-semibold text-slate-900">
+                                {formatMoney(Number(r.amount || 0))}
+                              </td>
+                              <td className="px-1.5 py-1.5">
+                                <div className="flex justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditWork(r)}
+                                    title="Edit work item"
+                                    className="rounded border border-slate-200 p-1.5 text-blue-600 hover:bg-blue-50"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => deleteWork(r)}
+                                    disabled={busyRecordId === r.id}
+                                    title="Delete work item"
+                                    className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        )
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordError(null);
+                      setShowWorkDrawer(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Work Item
+                  </button>
+                  <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
+                    Total Discount
+                    <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">
+                      {formatMoney(discountTotal)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <div className="mb-1 text-[11px] font-semibold text-slate-600">Notes</div>
+                    <div className="min-h-[64px] whitespace-pre-line rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600">
+                      {client?.internalNotes?.trim() || "Add any notes from Client details…"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1 text-[11px] font-semibold text-slate-600">Attachments</div>
+                    <Link
+                      href={`/admin/clients/${id}/reports`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <FileText className="h-3.5 w-3.5 text-blue-600" />
+                      Upload / view files
+                    </Link>
+                  </div>
+                </div>
+
+                <div className="ml-auto mt-3 w-full max-w-sm space-y-1 rounded-lg bg-slate-50 p-3 text-xs">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="font-medium text-slate-800">{formatMoney(subtotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Discount Total</span>
+                    <span className="font-medium text-slate-800">−{formatMoney(discountTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Tax Total</span>
+                    <span className="font-medium text-slate-800">{formatMoney(taxTotal)}</span>
+                  </div>
+                  {baseFeeValue > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Monthly base fee</span>
+                      <span className="font-medium text-slate-800">{formatMoney(baseFeeValue)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-slate-900">
+                    <span>Grand Total</span>
+                    <span>{formatMoney(payableTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Amount Paid</span>
+                    <span className="font-semibold">{formatMoney(amountPaid)}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold text-amber-700">
+                    <span>Balance Due</span>
+                    <span>{formatMoney(balanceDue)}</span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-slate-500">Payment Status</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        paymentStatus === "Paid"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : paymentStatus === "Unpaid"
+                            ? "bg-slate-200 text-slate-600"
+                            : "bg-amber-100 text-amber-700"
+                      }`}
+                    >
+                      {paymentStatus}
+                    </span>
+                  </div>
+                </div>
+
+                <form onSubmit={addPayment} className="mt-3 rounded-lg border border-slate-200 p-3">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-[140px] flex-1">
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                        Amount Received
+                      </label>
+                      <div className="flex overflow-hidden rounded-lg border border-slate-300">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.001"
+                          value={payDraft.amount}
+                          onChange={(e) => setPayDraft((p) => ({ ...p, amount: e.target.value }))}
+                          className="min-w-0 flex-1 px-2.5 py-1.5 text-xs outline-none"
+                        />
+                        <span className="border-l border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-500">
+                          KWD
+                        </span>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-600">Date</label>
+                      <input
+                        type="date"
+                        value={payDraft.recordDate}
+                        onChange={(e) =>
+                          setPayDraft((p) => ({ ...p, recordDate: e.target.value }))
+                        }
+                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
+                      />
+                    </div>
+                    <select
+                      value={payDraft.status}
+                      onChange={(e) => setPayDraft((p) => ({ ...p, status: e.target.value }))}
+                      className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
+                    >
+                      <option value="paid">Paid</option>
+                      <option value="partial">Partial</option>
+                      <option value="advanced">Advanced</option>
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={savingPayment}
+                      className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {savingPayment ? "Saving…" : "Pay"}
+                    </button>
+                  </div>
+                  {paymentError && <p className="mt-2 text-xs text-red-600">{paymentError}</p>}
+                </form>
               </div>
-              {workError && <p className="mt-2 text-xs text-red-600">{workError}</p>}
-              <div className="mt-2 flex gap-2">
-                <button
-                  type="submit"
-                  disabled={savingWork}
-                  className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                >
-                  {savingWork ? "Saving…" : "Save changes"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEditingWorkId(null)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
-                >
-                  Cancel
-                </button>
+            </div>
+
+            {/* Right panel: live invoice preview */}
+            <div className="min-w-0 rounded-xl border border-slate-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <div className="flex items-center gap-2">
+                  {activeInvoice ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowInvoicePreview((v) => !v)}
+                      title={showInvoicePreview ? "Hide invoice preview" : "Show invoice preview"}
+                      aria-label={showInvoicePreview ? "Hide invoice preview" : "Show invoice preview"}
+                      aria-expanded={showInvoicePreview}
+                      className="rounded-md p-1 text-blue-600 hover:bg-blue-50"
+                    >
+                      {showInvoicePreview ? (
+                        <Eye className="h-4 w-4" />
+                      ) : (
+                        <EyeOff className="h-4 w-4" />
+                      )}
+                    </button>
+                  ) : (
+                    <EyeOff className="h-4 w-4 text-slate-300" />
+                  )}
+                  <h4 className="text-sm font-bold text-slate-900">Invoice Preview</h4>
+                </div>
+                <div className="flex items-center gap-2">
+                  {monthInvoices.length > 1 && (
+                    <select
+                      value={activeInvoice?.id ?? ""}
+                      onChange={(e) => setActiveInvoiceId(e.target.value)}
+                      className="rounded-lg border border-slate-300 px-2 py-1 text-[11px] outline-none"
+                    >
+                      {monthInvoices.map((inv) => (
+                        <option key={inv.id} value={inv.id}>
+                          {inv.invoiceNo}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <Link
+                    href="/admin/billing"
+                    className="text-[11px] font-semibold text-blue-700 hover:underline"
+                  >
+                    View all in Billing →
+                  </Link>
+                </div>
               </div>
-            </form>
-          )}
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-            <table className="w-full min-w-[780px] text-xs">
-              <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
-                <tr>
-                  <th className="px-3 py-2 text-left font-semibold">Work Category</th>
-                  <th className="px-3 py-2 text-left font-semibold">Description</th>
-                  <th className="px-2 py-2 text-right font-semibold">Qty / Hours</th>
-                  <th className="px-2 py-2 text-right font-semibold">Rate (KWD)</th>
-                  <th className="px-2 py-2 text-right font-semibold">Discount %</th>
-                  <th className="px-2 py-2 text-right font-semibold">Tax %</th>
-                  <th className="px-3 py-2 text-right font-semibold">Amount</th>
-                  <th className="px-2 py-2 text-right font-semibold">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {workRecords.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="px-3 py-8 text-center text-slate-400">
-                      {loading ? "Loading work details…" : "No work items yet. Use Add work to create one."}
-                    </td>
-                  </tr>
-                ) : (
-                  workRecords.map((r) => (
-                    <tr key={r.id}>
-                      <td className="px-3 py-2 font-medium text-slate-800">
-                        {r.workCategory || "—"}
-                      </td>
-                      <td className="px-3 py-2 text-slate-700">{r.title}</td>
-                      <td className="px-2 py-2 text-right">
-                        {Number(r.quantity || 0).toFixed(3)}
-                      </td>
-                      <td className="px-2 py-2 text-right">
-                        {formatMoney(Number(r.rate || 0))}
-                      </td>
-                      <td className="px-2 py-2 text-right">
-                        {Number(r.discountPercent || 0)}%
-                      </td>
-                      <td className="px-2 py-2 text-right">{Number(r.taxPercent || 0)}%</td>
-                      <td className="px-3 py-2 text-right font-semibold text-slate-900">
-                        {formatMoney(Number(r.amount || 0))}
-                      </td>
-                      <td className="px-2 py-2">
-                        <div className="flex justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => startEditWork(r)}
-                            title="Edit work item"
-                            className="rounded border border-slate-200 p-1.5 text-blue-600 hover:bg-blue-50"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => deleteWork(r)}
-                            disabled={busyRecordId === r.id}
-                            title="Delete work item"
-                            className="rounded border border-slate-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+              <div className="p-4">
+                {invoiceError && (
+                  <p className="mb-2 rounded-lg bg-red-50 p-2 text-[11px] text-red-700">
+                    {invoiceError}
+                  </p>
                 )}
-              </tbody>
-            </table>
+                {activeInvoice ? (
+                  showInvoicePreview ? (
+                    <InvoicePreviewCard
+                      invoice={{ ...activeInvoice, clientAddress: client?.address }}
+                      compact
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center">
+                      <p className="text-xs font-medium text-slate-600">Invoice preview hidden.</p>
+                      <button
+                        type="button"
+                        onClick={() => setShowInvoicePreview(true)}
+                        className="mt-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Show invoice
+                      </button>
+                    </div>
+                  )
+                ) : (
+                  <div className="rounded-xl border border-dashed border-slate-300 px-4 py-10 text-center">
+                    <p className="text-xs font-medium text-slate-600">
+                      {loading ? "Loading invoice…" : "No monthly invoice yet."}
+                    </p>
+                    {!loading && (
+                      <button
+                        type="button"
+                        onClick={generateMonthInvoice}
+                        disabled={invoiceBusy === "new"}
+                        className="mt-2 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                      >
+                        {invoiceBusy === "new" ? "Generating…" : "Generate this month"}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                  {activeInvoice && (
+                    <Link
+                      href={`/admin/billing/invoices/${activeInvoice.id}`}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Open / Print
+                    </Link>
+                  )}
+                  {activeInvoice?.status === "open" && (
+                    <button
+                      type="button"
+                      disabled={invoiceBusy === activeInvoice.id}
+                      onClick={() => workInvoiceAction(activeInvoice.id, "close")}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {invoiceBusy === activeInvoice.id ? "Saving…" : "Complete invoice"}
+                    </button>
+                  )}
+                  {activeInvoice?.status === "closed" && (
+                    <button
+                      type="button"
+                      disabled={invoiceBusy === activeInvoice.id}
+                      onClick={() => workInvoiceAction(activeInvoice.id, "send")}
+                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {invoiceBusy === activeInvoice.id ? "Sending…" : "Save & Send Notification"}
+                    </button>
+                  )}
+                  {(activeInvoice?.status === "closed" || activeInvoice?.status === "sent") && (
+                    <button
+                      type="button"
+                      disabled={invoiceBusy === activeInvoice.id}
+                      onClick={() => workInvoiceAction(activeInvoice.id, "reopen")}
+                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      Reopen
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="mb-2 mt-6 flex items-center justify-between gap-2">
-            <h4 className="text-sm font-bold text-slate-900">Payments</h4>
-            <button
-              type="button"
-              onClick={() => {
-                setShowPaymentForm((v) => !v);
-                setPaymentError(null);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-            >
-              <Plus className="h-3.5 w-3.5" /> Add payment
-            </button>
-          </div>
-
-          {showPaymentForm && (
-            <form
-              onSubmit={addPayment}
-              className="mb-3 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-4"
-            >
-              <input
-                value={payDraft.title}
-                onChange={(e) => setPayDraft((p) => ({ ...p, title: e.target.value }))}
-                placeholder="Payment reference"
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
-              />
-              <input
-                type="number"
-                min="0"
-                step="0.001"
-                value={payDraft.amount}
-                onChange={(e) => setPayDraft((p) => ({ ...p, amount: e.target.value }))}
-                placeholder="Amount (KWD)"
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
-              />
-              <input
-                type="date"
-                value={payDraft.recordDate}
-                onChange={(e) => setPayDraft((p) => ({ ...p, recordDate: e.target.value }))}
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
-              />
-              <div className="flex gap-2">
-                <select
-                  value={payDraft.status}
-                  onChange={(e) => setPayDraft((p) => ({ ...p, status: e.target.value }))}
-                  className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                >
-                  <option value="paid">Paid</option>
-                  <option value="pending">Pending</option>
-                  <option value="overdue">Overdue</option>
-                </select>
+          <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Auto payment reminder</h4>
+                  <p className="text-[11px] text-slate-500">
+                    Remind this client a chosen number of days before the due date.
+                  </p>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={reminderEnabled}
+                    onChange={(e) => setReminderEnabled(e.target.checked)}
+                    className="h-4 w-4 accent-blue-600"
+                  />
+                  Enabled
+                </label>
+              </div>
+              <form onSubmit={saveReminder} className="mt-3 flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    Days before due date
+                  </label>
+                  <select
+                    value={reminderDays}
+                    onChange={(e) => setReminderDays(Number(e.target.value))}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
+                  >
+                    {[1, 2, 3, 5, 7, 10, 15, 30].map((d) => (
+                      <option key={d} value={d}>
+                        {d} day{d === 1 ? "" : "s"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <button
                   type="submit"
-                  disabled={savingPayment}
+                  disabled={savingReminder}
                   className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
-                  {savingPayment ? "Saving…" : "Save"}
+                  {savingReminder ? "Saving…" : "Save reminder"}
                 </button>
-              </div>
-              {paymentError && (
-                <p className="text-xs text-red-600 sm:col-span-4">{paymentError}</p>
-              )}
-            </form>
-          )}
+                <div className="ml-auto text-[11px] text-slate-500">
+                  {dueDate ? `Due ${dueDate.toISOString().slice(0, 10)}` : "Due date unavailable"}
+                  {reminderDate ? ` · Reminder ${reminderDate.toISOString().slice(0, 10)}` : ""}
+                  {reminder?.lastSentKey ? ` · Last sent ${reminder.lastSentKey}` : ""}
+                </div>
+              </form>
+              {reminderError && <p className="mt-2 text-xs text-red-600">{reminderError}</p>}
+            </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-3">
+            <div className="rounded-xl border border-slate-200 bg-white p-4">
+              <h4 className="mb-2 text-sm font-bold text-slate-900">Payment notifications</h4>
+              {notificationRecords.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-400">
+                  {loading ? "Loading notifications…" : "No notifications sent yet."}
+                </p>
+              ) : (
+                <div className="max-h-52 divide-y divide-slate-100 overflow-y-auto">
+                  {notificationRecords.map((r) => (
+                    <div key={r.id} className="py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">{r.title}</span>
+                        <span className="text-[11px] text-slate-400">
+                          {r.createdAt ? new Date(r.createdAt).toLocaleString() : "—"}
+                        </span>
+                      </div>
+                      {r.description && (
+                        <p className="mt-0.5 whitespace-pre-line text-[11px] text-slate-500">
+                          {r.description}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <h4 className="text-sm font-bold text-slate-900">Payments</h4>
+              <span className="text-[11px] text-slate-500">
+                {paymentRecords.length} record{paymentRecords.length === 1 ? "" : "s"}
+              </span>
+            </div>
             {paymentRecords.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-400">
                 {loading ? "Loading payments…" : "No payments recorded yet."}
@@ -2090,33 +2327,6 @@ export default function AdminClientDetailPage({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <h4 className="mb-2 mt-6 text-sm font-bold text-slate-900">Payment notifications</h4>
-          <div className="rounded-xl border border-slate-200 bg-white p-3">
-            {notificationRecords.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-400">
-                {loading ? "Loading notifications…" : "No notifications sent yet."}
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {notificationRecords.map((r) => (
-                  <div key={r.id} className="py-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-800">{r.title}</span>
-                      <span className="text-[11px] text-slate-400">
-                        {r.createdAt ? new Date(r.createdAt).toLocaleString() : "—"}
-                      </span>
-                    </div>
-                    {r.description && (
-                      <p className="mt-0.5 whitespace-pre-line text-[11px] text-slate-500">
-                        {r.description}
-                      </p>
-                    )}
                   </div>
                 ))}
               </div>
@@ -2191,7 +2401,7 @@ export default function AdminClientDetailPage({
         open={showWorkDrawer}
         onClose={() => setShowWorkDrawer(false)}
         onSaved={load}
-        savedGrandTotal={grandTotal}
+        savedGrandTotal={payableTotal}
         amountPaid={paidTotal}
       />
     </AppShell>

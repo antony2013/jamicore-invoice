@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { billingCycleLabel } from "@/lib/billing-cycle";
+import { isReceivedPayment } from "@/lib/client-records";
 
 type Client = {
   id: string;
@@ -242,7 +243,7 @@ export default function AdminBillingPage() {
       const payments = own.filter((r) => r.type === "payment");
       const billed = work.reduce((sum, r) => sum + Number(r.amount || 0), 0) + baseFee(client);
       const paid = payments
-        .filter((r) => r.status === "paid")
+        .filter((r) => isReceivedPayment(r.status))
         .reduce((sum, r) => sum + Number(r.amount || 0), 0);
       const status: PaymentRow["status"] =
         billed <= 0
@@ -275,12 +276,13 @@ export default function AdminBillingPage() {
           date: r.recordDate || day(r.createdAt) || "—",
           billed: s.billed,
           paid: Number(r.amount || 0),
-          status:
-            r.status === "paid"
-              ? "Paid"
-              : r.status === "pending" || r.status === "overdue"
-                ? "Not Paid"
-                : s.status,
+          status: isReceivedPayment(r.status)
+            ? r.status === "partial"
+              ? "Partially Paid"
+              : "Paid"
+            : r.status === "pending" || r.status === "overdue"
+              ? "Not Paid"
+              : s.status,
         });
       }
       if (visiblePayments.length === 0) {
@@ -333,7 +335,7 @@ export default function AdminBillingPage() {
       work.reduce((sum, r) => sum + Number(r.amount || 0), 0) +
       clients.reduce((sum, client) => sum + baseFee(client), 0);
     const paid = payments
-      .filter((r) => r.status === "paid")
+      .filter((r) => isReceivedPayment(r.status))
       .reduce((sum, r) => sum + Number(r.amount || 0), 0);
     // Outstanding balance per client: billed minus booked payments. Adding a
     // paid payment brings this down immediately (unlike a pending-row sum).
@@ -342,7 +344,7 @@ export default function AdminBillingPage() {
         .filter((r) => r.clientId === client.id)
         .reduce((s, r) => s + Number(r.amount || 0), 0);
       const clientPaid = payments
-        .filter((r) => r.clientId === client.id && r.status === "paid")
+        .filter((r) => r.clientId === client.id && isReceivedPayment(r.status))
         .reduce((s, r) => s + Number(r.amount || 0), 0);
       return sum + Math.max(0, clientBilled + baseFee(client) - clientPaid);
     }, 0);
@@ -377,7 +379,7 @@ export default function AdminBillingPage() {
       discount,
       sparks: {
         billed: bucket(work, (r) => Number(r.amount || 0)),
-        paid: bucket(payments.filter((r) => r.status === "paid"), (r) => Number(r.amount || 0)),
+        paid: bucket(payments.filter((r) => isReceivedPayment(r.status)), (r) => Number(r.amount || 0)),
         pending: months.map((m) => {
           const billedInMonth = work
             .filter((r) => (day(r.recordDate || r.createdAt) || "").startsWith(m))
@@ -385,7 +387,7 @@ export default function AdminBillingPage() {
           const paidInMonth = payments
             .filter(
               (r) =>
-                r.status === "paid" &&
+                isReceivedPayment(r.status) &&
                 (day(r.recordDate || r.createdAt) || "").startsWith(m)
             )
             .reduce((s, r) => s + Number(r.amount || 0), 0);
