@@ -210,15 +210,27 @@ export async function ensureInvoice(clientId: string, billMonth?: string) {
 
 /** Stored totals for closed/sent invoices, fresh totals for the open draft. */
 export async function invoiceView(row: typeof workInvoices.$inferSelect) {
-  if (row.status !== "open") return row;
   const client = await db.query.clients.findFirst({
     where: eq(clients.id, row.clientId),
-    columns: { id: true, name: true, billingCycleDay: true, billingType: true, baseFee: true },
+    columns: {
+      id: true,
+      name: true,
+      address: true,
+      billingCycleDay: true,
+      billingType: true,
+      baseFee: true,
+    },
   });
-  if (!client) return row;
+  // The printable page reads this view directly, so identity travels with it.
+  const identity = {
+    clientName: client?.name ?? "Unknown client",
+    clientAddress: client?.address ?? null,
+  };
+  if (row.status !== "open" || !client) return { ...row, ...identity };
   const totals = totalsFor(client, await workRows(row.clientId), row.billMonth);
   return {
     ...row,
+    ...identity,
     lines: totals.lines as unknown as Record<string, unknown>[],
     baseFee: String(totals.baseFee),
     subtotal: String(totals.subtotal),

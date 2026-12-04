@@ -274,3 +274,32 @@ video {
   outline-offset: 4px;
   border-radius: 12px;
 }
+
+/* Printable invoice: paper shows the document only, without app chrome. */
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  .dc-sidebar,
+  .dc-header {
+    display: none !important;
+  }
+  .dc-root {
+    display: block;
+    background: #fff;
+  }
+  .dc-main {
+    padding: 0;
+    gap: 0;
+  }
+  #invoice-document {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  #invoice-document tr {
+    break-inside: avoid;
+  }
+}

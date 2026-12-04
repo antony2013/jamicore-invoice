@@ -12,7 +12,7 @@ import {
   Search,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { billingCycleLabel } from "@/lib/billing-cycle";
+import { billingCycleLabel, billMonthFor } from "@/lib/billing-cycle";
 import { isReceivedPayment } from "@/lib/client-records";
 
 type Client = {
@@ -56,7 +56,8 @@ type RecordRow = {
 
 type PaymentRow = {
   id: string;
-  ref: string;
+  invoiceId: string | null;
+  invoiceNo: string | null;
   clientId: string;
   clientName: string;
   cycle: string;
@@ -261,19 +262,33 @@ export default function AdminBillingPage() {
 
   const rows = useMemo(() => {
     const result: PaymentRow[] = [];
+    // The monthly invoice that covers a given date, falling back to the
+    // client's latest invoice so every row still has a document to open.
+    const invoiceFor = (clientId: string, cycleDay: number | null | undefined, date?: string | null) => {
+      const list = workInvoices.filter((inv) => inv.clientId === clientId);
+      const month = date ? billMonthFor(date, cycleDay) : null;
+      return (
+        (month ? list.find((inv) => inv.billMonth === month) : undefined) ??
+        [...list].sort((a, b) => b.billMonth.localeCompare(a.billMonth))[0] ??
+        null
+      );
+    };
     for (const s of summaries) {
       const cycle = billingCycleLabel(s.client.billingCycleDay);
       const visiblePayments = s.payments.filter((r) =>
         inRange(day(r.recordDate || r.createdAt), from, to)
       );
       for (const r of visiblePayments) {
+        const date = r.recordDate || day(r.createdAt) || "—";
+        const invoice = invoiceFor(s.client.id, s.client.billingCycleDay, date === "—" ? null : date);
         result.push({
           id: r.id,
-          ref: `PAY-${r.id.slice(0, 8).toUpperCase()}`,
+          invoiceId: invoice?.id ?? null,
+          invoiceNo: invoice?.invoiceNo ?? null,
           clientId: s.client.id,
           clientName: s.client.name,
           cycle,
-          date: r.recordDate || day(r.createdAt) || "—",
+          date,
           billed: s.billed,
           paid: Number(r.amount || 0),
           status: isReceivedPayment(r.status)
@@ -290,9 +305,11 @@ export default function AdminBillingPage() {
           inRange(day(r.recordDate || r.createdAt), from, to)
         );
         if (hasWorkInRange || (!from && !to)) {
+          const invoice = invoiceFor(s.client.id, s.client.billingCycleDay);
           result.push({
             id: `none-${s.client.id}`,
-            ref: "—",
+            invoiceId: invoice?.id ?? null,
+            invoiceNo: invoice?.invoiceNo ?? null,
             clientId: s.client.id,
             clientName: s.client.name,
             cycle,
@@ -305,7 +322,7 @@ export default function AdminBillingPage() {
       }
     }
     return result;
-  }, [summaries, from, to]);
+  }, [summaries, from, to, workInvoices]);
 
   const visibleRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -315,7 +332,7 @@ export default function AdminBillingPage() {
         (!clientFilter || r.clientId === clientFilter) &&
         (!q ||
           r.clientName.toLowerCase().includes(q) ||
-          r.ref.toLowerCase().includes(q))
+          (r.invoiceNo ?? "").toLowerCase().includes(q))
     );
     return filtered.sort((a, b) => {
       if (sort === "paid") return b.paid - a.paid;
@@ -552,7 +569,7 @@ export default function AdminBillingPage() {
             <table className="w-full min-w-[760px] text-left text-sm">
               <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Payment #</th>
+                  <th className="px-4 py-3 font-semibold">Invoice #</th>
                   <th className="px-4 py-3 font-semibold">Client</th>
                   <th className="px-4 py-3 font-semibold">Date</th>
                   <th className="px-4 py-3 text-right font-semibold">Total Amount</th>
@@ -576,7 +593,19 @@ export default function AdminBillingPage() {
                 ) : (
                   visibleRows.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600">{r.ref}</td>
+                      <td className="px-4 py-3 font-mono text-xs">
+                        {r.invoiceNo ? (
+                          <Link
+                            href={`/admin/clients/${r.clientId}#client-records`}
+                            title="Open in Client records"
+                            className="text-blue-700 hover:underline"
+                          >
+                            {r.invoiceNo}
+                          </Link>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="px-4 py-3">
                         <Link
                           href={`/admin/clients/${r.clientId}#client-records`}
