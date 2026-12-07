@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { FileSpreadsheet, RotateCcw, Trash2, Upload } from "lucide-react";
+import { RotateCcw, Trash2, Upload } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { Card } from "@/components/ui/card";
+import ReportDeleteDialog from "@/components/ReportDeleteDialog";
+import ReportFileCard from "@/components/ReportFileCard";
 
 type ReportEntry = {
   id: string;
@@ -25,6 +27,7 @@ type ReportEntry = {
     amount: string | null;
   } | null;
   client: { id: string; name: string } | null;
+  outlet?: { id: string; name: string } | null;
 };
 
 export default function AdminReportsView({
@@ -44,6 +47,10 @@ export default function AdminReportsView({
   const [trash, setTrash] = useState<ReportEntry[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [fetchingUrl, setFetchingUrl] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ReportEntry | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   function query(cursor?: string | null, trashView = false): string {
     const p = new URLSearchParams();
@@ -122,6 +129,56 @@ export default function AdminReportsView({
       setLoadError(err.message || "Failed to restore report.");
     } finally {
       setRestoringId(null);
+    }
+  }
+
+  // Reports are stored against an invoice, so the signed URL comes from there.
+  // The same file opens in a tab for View and downloads for Download.
+  async function openReport(rep: ReportEntry, download = false) {
+    if (!rep.invoice) return;
+    setFetchingUrl(rep.id);
+    setLoadError(null);
+    try {
+      const res = await fetch(`/api/invoices/${rep.invoice.id}/report`);
+      const data = await res.json();
+      if (!res.ok || !data.report?.downloadUrl) throw new Error(data.error || "No file available");
+      if (download) {
+        const a = document.createElement("a");
+        a.href = data.report.downloadUrl;
+        a.download = rep.fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } else {
+        window.open(data.report.downloadUrl, "_blank", "noopener");
+      }
+    } catch (err: any) {
+      setLoadError(err.message || "Failed to open report.");
+    } finally {
+      setFetchingUrl(null);
+    }
+  }
+
+  async function confirmDelete(reason: string) {
+    if (!deleteTarget) return;
+    setDeletingId(deleteTarget.id);
+    setDeleteError(null);
+    try {
+      const res = await fetch(`/api/reports/${deleteTarget.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to delete report");
+      setReports((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+      setTrash((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+      setDeleteTarget(null);
+      await load();
+    } catch (err: any) {
+      setDeleteError(err.message || "Failed to delete report.");
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -247,47 +304,32 @@ export default function AdminReportsView({
             </div>
           )}
           {reports.map((rep) => {
-            // One report per row: the date leads, then the invoice amount and
-            // its paid state, so the library reads like a ledger.
+            // Same card as the client's "Client reports" section, with the
+            // client name added because this list mixes every client.
             const dateLabel = rep.createdAt
               ? new Date(rep.createdAt).toLocaleDateString("en-GB", {
                   day: "2-digit",
-                  month: "long",
+                  month: "short",
                   year: "numeric",
                 })
               : "";
-            const amountLabel = rep.invoice?.amount
-              ? `${Number(rep.invoice.amount).toFixed(3)} KWD`
-              : "—";
-            const paid = rep.invoice?.status === "collected";
+            const meta = [rep.client?.name, rep.outlet?.name || "No outlet", dateLabel]
+              .filter(Boolean)
+              .join(" · ");
             return (
-              <Card key={rep.id} className="p-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-purple-100 text-purple-700">
-                    <FileSpreadsheet className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-bold text-slate-900">
-                      {dateLabel || rep.fileName}
-                    </div>
-                    <div className="truncate text-[11px] text-slate-500">
-                      {rep.fileName} · {rep.client?.name || "Unknown"}
-                    </div>
-                  </div>
-                  <div className="w-32 text-right text-sm font-semibold tabular-nums text-slate-900">
-                    {amountLabel}
-                  </div>
-                  <span
-                    className={`inline-flex flex-shrink-0 items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                      paid
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                        : "border-amber-200 bg-amber-50 text-amber-700"
-                    }`}
-                  >
-                    {paid ? "Paid" : "Unpaid"}
-                  </span>
-                </div>
-              </Card>
+              <ReportFileCard
+                key={rep.id}
+                fileName={rep.fileName}
+                meta={meta}
+                viewing={fetchingUrl === rep.id}
+                deleting={deletingId === rep.id}
+                onView={rep.invoice ? () => openReport(rep) : undefined}
+                onDownload={rep.invoice ? () => openReport(rep, true) : undefined}
+                onDelete={() => {
+                  setDeleteError(null);
+                  setDeleteTarget(rep);
+                }}
+              />
             );
           })}
         </div>
@@ -300,6 +342,17 @@ export default function AdminReportsView({
           </button>
         </div>
       )}
+      <ReportDeleteDialog
+        report={deleteTarget}
+        busy={deletingId !== null}
+        error={deleteError}
+        onCancel={() => {
+          if (deletingId) return;
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirm={confirmDelete}
+      />
     </AppShell>
   );
 }
