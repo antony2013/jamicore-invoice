@@ -6,12 +6,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Download, RefreshCw, Search, UserPlus } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import CustomCycleInput from "@/components/CustomCycleInput";
 import PaymentTermDialog from "@/components/PaymentTermDialog";
 import {
   BILLING_TYPE_LABELS,
   BUSINESS_TYPE_LABELS,
   CLIENT_STATUS_LABELS,
+  billingTypeLabel,
   formatPaymentTerms,
   PAYMENT_TERMS_LABELS,
   PRIMARY_SERVICE_LABELS,
@@ -20,7 +20,6 @@ import {
   CLIENT_STATUSES,
   PAYMENT_TERMS,
   PRIMARY_SERVICES,
-  resolveBillingType,
   resolvePaymentTerms,
   type CustomCycleRow,
 } from "@/lib/client-profile";
@@ -43,9 +42,7 @@ export default function AdminClientsPage() {
   const [serviceStartDate, setServiceStartDate] = useState("");
   const [clientStatus, setClientStatus] = useState<string>("active");
   const [billingType, setBillingType] = useState<string>("monthly");
-  const [billingTypeRows, setBillingTypeRows] = useState<CustomCycleRow[]>([
-    { amount: "", unit: "months" },
-  ]);
+  const [billingTypeText, setBillingTypeText] = useState("");
   const [baseFee, setBaseFee] = useState("0");
   const [paymentTerms, setPaymentTerms] = useState<string>("10_days_after_approval");
   const [paymentTermsRows, setPaymentTermsRows] = useState<CustomCycleRow[]>([
@@ -142,7 +139,8 @@ export default function AdminClientsPage() {
           primaryService,
           ...(serviceStartDate ? { serviceStartDate } : {}),
           status: clientStatus,
-          billingType: resolveBillingType(billingType, billingTypeRows),
+          billingType:
+            billingType === "custom" ? billingTypeText.trim() || "custom" : billingType,
           baseFee: feeNumber,
           paymentTerms: resolvePaymentTerms(paymentTerms, paymentTermsRows, paymentTermName),
           extraWorkAllowed,
@@ -165,7 +163,7 @@ export default function AdminClientsPage() {
       setServiceStartDate("");
       setClientStatus("active");
       setBillingType("monthly");
-      setBillingTypeRows([{ amount: "", unit: "months" }]);
+      setBillingTypeText("");
       setBaseFee("0");
       setPaymentTerms("10_days_after_approval");
       setPaymentTermsRows([{ amount: "", unit: "days" }]);
@@ -238,7 +236,7 @@ export default function AdminClientsPage() {
       PRIMARY_SERVICE_LABELS[c.primaryService] ?? c.primaryService ?? "",
       c.serviceStartDate ?? "",
       CLIENT_STATUS_LABELS[c.status] ?? c.status ?? "",
-      BILLING_TYPE_LABELS[c.billingType] ?? c.billingType ?? "",
+      billingTypeLabel(c.billingType) || "",
       Number(c.baseFee || 0).toFixed(3),
       formatPaymentTerms(c.paymentTerms),
       c.extraWorkAllowed ? "Yes" : "No",
@@ -486,10 +484,13 @@ export default function AdminClientsPage() {
                   </select>
                   {billingType === "custom" && (
                     <div className="mt-2">
-                      <CustomCycleInput
-                        rows={billingTypeRows}
-                        onChange={setBillingTypeRows}
-                        label="Custom billing cycle"
+                      <input
+                        type="text"
+                        value={billingTypeText}
+                        onChange={(e) => setBillingTypeText(e.target.value)}
+                        maxLength={100}
+                        placeholder="e.g. 3 months, 6 months 5 days"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                   )}

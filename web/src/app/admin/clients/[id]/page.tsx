@@ -1,5 +1,4 @@
 "use client";
-import { shortInvoiceId } from "@/lib/utils";
 
 import { Fragment, use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -23,10 +22,11 @@ import {
   X,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import CustomCycleInput from "@/components/CustomCycleInput";
 import PaymentTermDialog from "@/components/PaymentTermDialog";
 import WorkDetailsDrawer from "@/components/WorkDetailsDrawer";
 import InvoicePreviewCard from "@/components/InvoicePreviewCard";
+import ReportDeleteDialog from "@/components/ReportDeleteDialog";
+import ReportFileCard from "@/components/ReportFileCard";
 import {
   CLIENT_RECORD_STATUSES,
   CLIENT_RECORD_STATUS_LABELS,
@@ -38,6 +38,7 @@ import {
   BILLING_TYPE_LABELS,
   BUSINESS_TYPE_LABELS,
   CLIENT_STATUS_LABELS,
+  billingTypeLabel,
   formatPaymentTerms,
   PAYMENT_TERMS_LABELS,
   PRIMARY_SERVICE_LABELS,
@@ -46,7 +47,6 @@ import {
   CLIENT_STATUSES,
   PAYMENT_TERMS,
   PRIMARY_SERVICES,
-  resolveBillingType,
   resolvePaymentTerms,
   splitBillingType,
   splitPaymentTerms,
@@ -78,6 +78,9 @@ export default function AdminClientDetailPage({
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fetchingUrl, setFetchingUrl] = useState<string | null>(null);
+  const [reportDeleteTarget, setReportDeleteTarget] = useState<any | null>(null);
+  const [reportDeletingId, setReportDeletingId] = useState<string | null>(null);
+  const [reportDeleteError, setReportDeleteError] = useState<string | null>(null);
   const [outletName, setOutletName] = useState("");
   const [outletAddress, setOutletAddress] = useState("");
   const [outletPhone, setOutletPhone] = useState("");
@@ -104,7 +107,7 @@ export default function AdminClientDetailPage({
     status: "active",
     billingType: "monthly",
     billingCycleDay: "",
-    billingTypeRows: [{ amount: "", unit: "months" }] as CustomCycleRow[],
+    billingTypeText: "",
     baseFee: "0",
     paymentTerms: "10_days_after_approval",
     paymentTermsRows: [{ amount: "", unit: "days" }] as CustomCycleRow[],
@@ -364,7 +367,10 @@ export default function AdminClientDetailPage({
       status: client.status ?? "active",
       billingType: billing.select,
       billingCycleDay: client.billingCycleDay ? String(client.billingCycleDay) : "",
-      billingTypeRows: billing.rows.length ? billing.rows : [{ amount: "", unit: "months" }],
+      billingTypeText:
+        billing.select === "custom" && client.billingType !== "custom"
+          ? client.billingType
+          : "",
       baseFee: String(client.baseFee ?? "0"),
       paymentTerms: terms.select,
       paymentTermsRows: terms.rows.length ? terms.rows : [{ amount: "", unit: "days" }],
@@ -402,7 +408,10 @@ export default function AdminClientDetailPage({
           primaryService: profileDraft.primaryService,
           serviceStartDate: profileDraft.serviceStartDate || null,
           status: profileDraft.status,
-          billingType: resolveBillingType(profileDraft.billingType, profileDraft.billingTypeRows),
+          billingType:
+            profileDraft.billingType === "custom"
+              ? profileDraft.billingTypeText.trim() || "custom"
+              : profileDraft.billingType,
           billingCycleDay: profileDraft.billingCycleDay
             ? Number(profileDraft.billingCycleDay)
             : null,
@@ -626,18 +635,49 @@ export default function AdminClientDetailPage({
     }
   }
 
-  async function openReport(rep: any) {
+  async function openReport(rep: any, download = false) {
     if (!rep.invoice) return;
     setFetchingUrl(rep.id);
     try {
       const res = await fetch(`/api/invoices/${rep.invoice.id}/report`);
       const data = await res.json();
       if (!res.ok || !data.report?.downloadUrl) throw new Error(data.error || "No file available");
-      window.open(data.report.downloadUrl, "_blank", "noopener");
+      if (download) {
+        const a = document.createElement("a");
+        a.href = data.report.downloadUrl;
+        a.download = rep.fileName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } else {
+        window.open(data.report.downloadUrl, "_blank", "noopener");
+      }
     } catch (err: any) {
       setLoadError(err.message || "Failed to open report.");
     } finally {
       setFetchingUrl(null);
+    }
+  }
+
+  async function confirmReportDelete(reason: string) {
+    if (!reportDeleteTarget) return;
+    const rep = reportDeleteTarget;
+    setReportDeletingId(rep.id);
+    setReportDeleteError(null);
+    try {
+      const res = await fetch(`/api/reports/${rep.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to delete report");
+      setReports((prev) => prev.filter((r) => r.id !== rep.id));
+      setReportDeleteTarget(null);
+    } catch (err: any) {
+      setReportDeleteError(err.message || "Failed to delete report.");
+    } finally {
+      setReportDeletingId(null);
     }
   }
 
@@ -727,9 +767,9 @@ export default function AdminClientDetailPage({
 
   const activeInvoice =
     monthInvoices.find((inv) => inv.id === activeInvoiceId) ?? monthInvoices[0] ?? null;
-  const billingLabel = client?.billingType?.startsWith("custom:")
-    ? "Custom cycle"
-    : BILLING_TYPE_LABELS[client?.billingType] ?? "Monthly";
+  // A custom cycle is stored as the typed text (e.g. "3 months 15 days"),
+  // so show it as-is instead of falling back to "Monthly".
+  const billingLabel = billingTypeLabel(client?.billingType) || "Monthly";
   const baseFeeLabel = formatMoney(baseFeeValue);
 
   const notificationLabels: Record<string, string> = {
@@ -1115,11 +1155,16 @@ export default function AdminClientDetailPage({
                   </select>
                   {profileDraft.billingType === "custom" && (
                     <div className="mt-1.5">
-                      <CustomCycleInput
-                        rows={profileDraft.billingTypeRows}
-                        onChange={(rows) => setProfileDraft((p) => ({ ...p, billingTypeRows: rows }))}
-                        size="sm"
-                        label="Custom billing cycle"
+                      <input
+                        type="text"
+                        value={profileDraft.billingTypeText}
+                        onChange={(e) =>
+                          setProfileDraft((p) => ({ ...p, billingTypeText: e.target.value }))
+                        }
+                        maxLength={100}
+                        placeholder="e.g. 3 months, 6 months 5 days"
+                        aria-label="Custom billing cycle"
+                        className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
                   )}
@@ -1311,7 +1356,7 @@ export default function AdminClientDetailPage({
               <div>
                 <div className="text-[11px] text-slate-500">Billing Type</div>
                 <div className="text-xs text-slate-800">
-                  {BILLING_TYPE_LABELS[client?.billingType] ?? client?.billingType ?? "—"}
+                  {billingTypeLabel(client?.billingType) || "—"}
                 </div>
               </div>
               <div>
@@ -2335,9 +2380,9 @@ export default function AdminClientDetailPage({
         </div>
 
         <h3 className="mt-6 mb-2 text-sm font-bold text-slate-900">Client reports</h3>
-        <div className="rounded-xl border border-slate-200 bg-white p-2">
+        <div className="space-y-2">
           {reports.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center">
+            <div className="rounded-lg border border-dashed border-slate-300 bg-white px-4 py-6 text-center">
               <p className="text-sm font-medium text-slate-600">
                 {loading ? "Loading reports…" : "No reports shared yet."}
               </p>
@@ -2348,28 +2393,29 @@ export default function AdminClientDetailPage({
               )}
             </div>
           ) : (
-            <div className="divide-y divide-slate-100">
-              {reports.map((rep: any) => (
-                <button
-                  key={rep.id}
-                  onClick={() => openReport(rep)}
-                  disabled={fetchingUrl === rep.id || !rep.invoice}
-                  className="flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-slate-50 disabled:opacity-60"
-                  title={rep.invoice ? "Open report" : "No invoice linked"}
-                >
-                  <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-purple-100 text-purple-600">
-                    <FileText className="h-4 w-4" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold text-slate-900">{rep.fileName}</span>
-                    <span className="block text-[11px] text-slate-500">
-                      {rep.createdAt ? new Date(rep.createdAt).toLocaleDateString() : ""}
-                      {rep.invoice ? ` · ${shortInvoiceId(rep.invoice)}` : ""}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
+            reports.map((rep: any) => (
+              <ReportFileCard
+                key={rep.id}
+                fileName={rep.fileName}
+                meta={`${rep.outlet?.name || "No outlet"} · ${
+                  rep.createdAt
+                    ? new Date(rep.createdAt).toLocaleDateString("en-GB", {
+                        day: "2-digit",
+                        month: "short",
+                        year: "numeric",
+                      })
+                    : ""
+                }`}
+                viewing={fetchingUrl === rep.id}
+                deleting={reportDeletingId === rep.id}
+                onView={() => openReport(rep)}
+                onDownload={() => openReport(rep, true)}
+                onDelete={() => {
+                  setReportDeleteError(null);
+                  setReportDeleteTarget(rep);
+                }}
+              />
+            ))
           )}
         </div>
         {reportsCapped && (
@@ -2395,6 +2441,17 @@ export default function AdminClientDetailPage({
           setPaymentTermDialogOpen(false);
         }}
         onClose={() => setPaymentTermDialogOpen(false)}
+      />
+      <ReportDeleteDialog
+        report={reportDeleteTarget}
+        busy={reportDeletingId !== null}
+        error={reportDeleteError}
+        onCancel={() => {
+          if (reportDeletingId) return;
+          setReportDeleteTarget(null);
+          setReportDeleteError(null);
+        }}
+        onConfirm={confirmReportDelete}
       />
       <WorkDetailsDrawer
         clientId={id}

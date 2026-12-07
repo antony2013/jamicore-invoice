@@ -59,6 +59,18 @@ export const BILLING_TYPE_LABELS: Record<string, string> = {
   custom: "Custom",
 };
 
+// Billing type is either a preset key or the free text typed under "Custom".
+// Show presets as their label and custom text exactly as typed; legacy rows may
+// still carry the old `custom:` prefix, so strip it when displaying.
+export function billingTypeLabel(value?: string | null): string {
+  const text = value?.trim();
+  if (!text) return "";
+  if ((BILLING_TYPES as readonly string[]).includes(text)) {
+    return BILLING_TYPE_LABELS[text] ?? text;
+  }
+  return text.replace(/^custom:/, "");
+}
+
 export const PRIMARY_SERVICE_LABELS: Record<string, string> = {
   administration: "Administration",
   accounting_support: "Accounting Support",
@@ -76,20 +88,9 @@ export const PAYMENT_TERMS_LABELS: Record<string, string> = {
   custom: "Custom",
 };
 
-// "Custom" stores the manually picked cycle (e.g. "6 months 5 days").
-// These helpers split a stored value into the dropdown choice + amount/unit rows,
-// and resolve the rows back into the value saved on the client.
-
-export const CUSTOM_CYCLE_UNITS = ["hours", "days", "weeks", "months", "years"] as const;
-
-export const CUSTOM_CYCLE_UNIT_LABELS: Record<string, string> = {
-  hours: "Hours",
-  days: "Days",
-  weeks: "Weeks",
-  months: "Months",
-  years: "Years",
-};
-
+// "Custom" stores the manually typed cycle (e.g. "6 months 5 days").
+// These helpers split a stored value into the dropdown choice + parsed rows,
+// and legacy values are parsed back the same way.
 export type CustomCycleRow = { amount: string; unit: string };
 
 // One or more "6 months 5 days" style segments, commas optional.
@@ -104,19 +105,6 @@ export function splitCustomCycle(value?: string | null): CustomCycleRow[] {
     rows.push({ amount: match[1], unit: `${match[2].toLowerCase()}s` });
   }
   return rows;
-}
-
-function joinCycle(rows: CustomCycleRow[]): string {
-  const parts = rows
-    .map(({ amount, unit }) => {
-      const trimmed = amount.trim();
-      const numeric = Number(trimmed);
-      if (!trimmed || !Number.isFinite(numeric) || numeric <= 0) return null;
-      const safeUnit = (CUSTOM_CYCLE_UNITS as readonly string[]).includes(unit) ? unit : "months";
-      return `${trimmed} ${numeric === 1 ? safeUnit.replace(/s$/, "") : safeUnit}`;
-    })
-    .filter((part): part is string => part !== null);
-  return parts.length > 0 ? parts.join(" ") : "custom";
 }
 
 export function splitBillingType(value?: string | null): { select: string; rows: CustomCycleRow[] } {
@@ -159,10 +147,6 @@ export function splitPaymentTerms(value?: string | null): {
     return { select: text || "10_days_after_approval", rows: [] };
   }
   return { select: "custom", rows: splitCustomCycle(value) };
-}
-
-export function resolveBillingType(select: string, rows: CustomCycleRow[]): string {
-  return select === "custom" ? joinCycle(rows) : select;
 }
 
 export function resolvePaymentTerms(

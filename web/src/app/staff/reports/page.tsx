@@ -1,5 +1,5 @@
-import StaffReportsView from "@/components/StaffReportsView";
+import ReportsLibraryView from "@/components/ReportsLibraryView";
 
 export default function StaffReportsPage() {
-  return <StaffReportsView />;
+  return <ReportsLibraryView />;
 }

@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, Download, Eye, FileSpreadsheet, Paperclip, RotateCcw, Trash2, Upload } from "lucide-react";
+import { ArrowLeft, Paperclip, RotateCcw, Trash2, Upload } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import { Card } from "@/components/ui/card";
 import ReportDeleteDialog from "@/components/ReportDeleteDialog";
+import ReportFileCard from "@/components/ReportFileCard";
 import { formatInvoiceNo } from "@/lib/utils";
 
 type ReportEntry = {
@@ -35,10 +36,22 @@ type OutletOption = { id: string; name: string };
 const REPORT_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const MAX_REPORT_BYTES = 10 * 1024 * 1024;
 
-export default function StaffReportsView({
+/**
+ * Report library shared by the staff workspace and the admin's client report
+ * page. `fixedClientId` scopes the view to one client (admin), while staff
+ * reach the same page through a `?client=` deep link.
+ */
+export default function ReportsLibraryView({
   initialTab = "library",
+  role = "staff",
+  fixedClientId,
+  backHref,
 }: {
   initialTab?: "library" | "trash";
+  role?: "admin" | "staff";
+  fixedClientId?: string;
+  /** Where "Back to client" goes. Defaults to the staff client page. */
+  backHref?: string;
 }) {
   const [outlets, setOutlets] = useState<OutletOption[]>([]);
   const [clientFilter, setClientFilter] = useState("all");
@@ -65,7 +78,7 @@ export default function StaffReportsView({
   const [trashLoading, setTrashLoading] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
-  const [scopedClient, setScopedClient] = useState<string | null>(null);
+  const [scopedClient, setScopedClient] = useState<string | null>(fixedClientId ?? null);
 
   function query(cursor?: string | null, trashView = false): string {
     const p = new URLSearchParams();
@@ -259,12 +272,17 @@ export default function StaffReportsView({
   }
 
   useEffect(() => {
+    if (fixedClientId) {
+      setScopedClient(fixedClientId);
+      setClientFilter(fixedClientId);
+      return;
+    }
     const id = new URLSearchParams(window.location.search).get("client");
     if (id && /^[0-9a-f-]{36}$/i.test(id)) {
       setScopedClient(id);
       setClientFilter(id);
     }
-  }, []);
+  }, [fixedClientId]);
 
   useEffect(() => {
     load();
@@ -281,31 +299,37 @@ export default function StaffReportsView({
     [outlets, outletFilter]
   );
 
+  const backTarget = backHref ?? (scopedClient ? `/staff/clients/${scopedClient}` : null);
+
   return (
     <AppShell
-      role="staff"
+      role={role}
       title="Reports & Documents"
       subtitle="Upload, organize and view client reports."
-      nav={[
-        {
-          href: scopedClient ? `/staff/messages?client=${scopedClient}` : "/staff/messages",
-          label: "Messages",
-        },
-        {
-          href: scopedClient ? `/staff/reports?client=${scopedClient}` : "/staff/reports",
-          label: "Reports",
-        },
-        {
-          href: scopedClient
-            ? `/staff/reports/trash?client=${scopedClient}`
-            : "/staff/reports/trash",
-          label: "Trash",
-        },
-      ]}
+      nav={
+        role === "staff"
+          ? [
+              {
+                href: scopedClient ? `/staff/messages?client=${scopedClient}` : "/staff/messages",
+                label: "Messages",
+              },
+              {
+                href: scopedClient ? `/staff/reports?client=${scopedClient}` : "/staff/reports",
+                label: "Reports",
+              },
+              {
+                href: scopedClient
+                  ? `/staff/reports/trash?client=${scopedClient}`
+                  : "/staff/reports/trash",
+                label: "Trash",
+              },
+            ]
+          : undefined
+      }
       actions={
         <div className="flex items-center gap-2">
-          {scopedClient ? (
-            <Link href={`/staff/clients/${scopedClient}`} className="dc-btn inline-flex items-center gap-1.5">
+          {backTarget ? (
+            <Link href={backTarget} className="dc-btn inline-flex items-center gap-1.5">
               <ArrowLeft className="h-4 w-4" /> Back to client
             </Link>
           ) : null}
@@ -484,64 +508,27 @@ export default function StaffReportsView({
             </div>
           )}
           {reports.map((rep) => (
-            <Card key={rep.id} className="p-4">
-              <div className="flex items-start gap-3">
-                <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg bg-purple-100 text-purple-700">
-                  <FileSpreadsheet className="h-5 w-5" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-bold text-slate-900 truncate">{rep.fileName}</div>
-                  <div className="text-[11px] text-slate-500">
-                    {rep.outlet?.name || "No outlet"} ·{" "}
-                    {rep.createdAt
-                      ? new Date(rep.createdAt).toLocaleDateString("en-GB", {
-                          day: "2-digit",
-                          month: "short",
-                          year: "numeric",
-                        })
-                      : ""}
-                  </div>
-                  <div className="flex items-center gap-2 mt-2 flex-wrap">
-                    <button
-                      onClick={() => openReport(rep, false)}
-                      disabled={fetchingUrl === rep.id}
-                      className="dc-btn inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      {fetchingUrl === rep.id ? (
-                        "Opening…"
-                      ) : (
-                        <>
-                          <Eye className="h-4 w-4" /> View
-                        </>
-                      )}
-                    </button>
-                    <button
-                      onClick={() => openReport(rep, true)}
-                      disabled={fetchingUrl === rep.id}
-                      className="dc-btn inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Download className="h-4 w-4" /> Download
-                    </button>
-                    <button
-                      onClick={() => {
-                        setDeleteError(null);
-                        setDeleteTarget(rep);
-                      }}
-                      disabled={deletingId === rep.id}
-                      className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-900 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
-                    >
-                      {deletingId === rep.id ? (
-                        "Moving…"
-                      ) : (
-                        <>
-                          <Trash2 className="h-4 w-4" /> Delete
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </Card>
+            <ReportFileCard
+              key={rep.id}
+              fileName={rep.fileName}
+              meta={`${rep.outlet?.name || "No outlet"} · ${
+                rep.createdAt
+                  ? new Date(rep.createdAt).toLocaleDateString("en-GB", {
+                      day: "2-digit",
+                      month: "short",
+                      year: "numeric",
+                    })
+                  : ""
+              }`}
+              viewing={fetchingUrl === rep.id}
+              deleting={deletingId === rep.id}
+              onView={() => openReport(rep, false)}
+              onDownload={() => openReport(rep, true)}
+              onDelete={() => {
+                setDeleteError(null);
+                setDeleteTarget(rep);
+              }}
+            />
           ))}
         </div>
       )}
