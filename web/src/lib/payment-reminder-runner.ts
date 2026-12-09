@@ -8,9 +8,48 @@ import {
 } from "@/db/schema";
 import { computeDueDate, dateKey } from "@/lib/payment-due";
 import { isReceivedPayment } from "@/lib/client-records";
+import { billMonthFor } from "@/lib/billing-cycle";
+import { ensureInvoice, invoiceView } from "@/lib/work-invoices";
 
 function money(value: number) {
   return `${value.toLocaleString("en-US", { maximumFractionDigits: 3 })} KWD`;
+}
+
+/**
+ * Invoice details for the month the reminder's work belongs to. The draft is
+ * created on demand (same as the monthly cron), so a reminder always carries a
+ * real invoice number instead of a loose total.
+ */
+async function invoiceBlock(clientId: string, billMonth: string) {
+  const row = await ensureInvoice(clientId, billMonth);
+  if (!row) return null;
+  const view = await invoiceView(row);
+  const lines = Array.isArray(view.lines) ? view.lines : [];
+  if (!lines.length) return null;
+
+  const items = lines.slice(0, 8).map((line: any) => {
+    const quantity = Number(line.quantity || 0);
+    const rate = Number(line.rate || 0);
+    const amount = Number(line.amount || 0);
+    return `• ${line.title || "Work"} — ${quantity} × ${money(rate)} = ${money(amount)}`;
+  });
+  if (lines.length > 8) {
+    items.push(`… +${lines.length - 8} more item${lines.length - 8 === 1 ? "" : "s"}`);
+  }
+
+  const totals = [
+    `Subtotal ${money(Number(view.subtotal || 0))} · Discount ${money(
+      Number(view.discount || 0)
+    )} · Tax ${money(Number(view.tax || 0))}`,
+  ];
+  if (Number(view.baseFee || 0) > 0) totals.push(`Base fee ${money(Number(view.baseFee))}`);
+  totals.push(`Invoice total ${money(Number(view.total || 0))}`);
+
+  return [
+    `Invoice ${view.invoiceNo} · ${view.periodStart} – ${view.periodEnd}`,
+    ...items,
+    ...totals,
+  ].join("\n");
 }
 
 /**
@@ -34,7 +73,7 @@ export async function runPaymentReminders(clientId?: string) {
   for (const config of configs) {
     const client = await db.query.clients.findFirst({
       where: eq(clients.id, config.clientId),
-      columns: { id: true, name: true, paymentTerms: true, archivedAt: true },
+      columns: { id: true, name: true, paymentTerms: true, billingCycleDay: true, archivedAt: true },
     });
     if (!client || client.archivedAt) continue;
 
@@ -66,9 +105,25 @@ export async function runPaymentReminders(clientId?: string) {
     const balance = Math.max(0, grandTotal - amountPaid);
     if (balance <= 0) continue;
 
-    const body =
-      `Payment reminder for ${client.name}: balance ${money(balance)} is due on ${dueKey}. ` +
-      `Grand Total ${money(grandTotal)} · Amount Paid ${money(amountPaid)}.`;
+    const billMonth = billMonthFor(work.recordDate || work.createdAt, client.billingCycleDay);
+    // The invoice carries its own number and work lines; a failure here must
+    // never stop the reminder itself from going out.
+    let block: string | null = null;
+    if (billMonth) {
+      try {
+        block = await invoiceBlock(config.clientId, billMonth);
+      } catch {
+        block = null;
+      }
+    }
+
+    const body = [
+      `Payment reminder for ${client.name}: balance ${money(balance)} is due on ${dueKey}.`,
+      block,
+      `Grand Total ${money(grandTotal)} · Amount Paid ${money(amountPaid)} · Balance Due ${money(balance)}.`,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     await db.transaction(async (tx) => {
       await tx.insert(clientMessages).values({

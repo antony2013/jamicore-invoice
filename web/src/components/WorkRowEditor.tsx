@@ -13,6 +13,8 @@ export type WorkRowDraft = {
   discountPercent: string;
   overallDiscountPercent: string;
   overallDiscountAmount: string;
+  /** Only one total-discount input is shown; the other value is kept at 0. */
+  overallDiscountMode: "percent" | "amount";
   taxPercent: string;
   recordDate: string;
   status: string;
@@ -30,6 +32,7 @@ export function emptyWorkRow(): WorkRowDraft {
     discountPercent: "0",
     overallDiscountPercent: "0",
     overallDiscountAmount: "0",
+    overallDiscountMode: "percent",
     taxPercent: "0",
     recordDate: new Date().toISOString().slice(0, 10),
     status: "active",
@@ -180,29 +183,45 @@ export default function WorkRowEditor({
               </select>
             </label>
             <label className="flex items-center gap-1">
-              Total disc %
-              <input
-                type="number"
-                min="0"
-                max="100"
-                step="0.1"
-                value={draft.overallDiscountPercent}
-                onChange={(e) => onChange({ overallDiscountPercent: e.target.value })}
-                aria-label="Total discount percent"
-                className="w-14 rounded border border-blue-200 bg-white px-1.5 py-1 text-right text-[11px] font-normal text-slate-700 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-              />
-            </label>
-            <label className="flex items-center gap-1">
-              Total disc KWD
-              <input
-                type="number"
-                min="0"
-                step="0.001"
-                value={draft.overallDiscountAmount}
-                onChange={(e) => onChange({ overallDiscountAmount: e.target.value })}
-                aria-label="Total discount amount"
-                className="w-20 rounded border border-blue-200 bg-white px-1.5 py-1 text-right text-[11px] font-normal text-slate-700 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-              />
+              Total disc
+              <select
+                value={draft.overallDiscountMode}
+                onChange={(e) => {
+                  const mode = e.target.value === "amount" ? "amount" : "percent";
+                  onChange(
+                    mode === "amount"
+                      ? { overallDiscountMode: mode, overallDiscountPercent: "0" }
+                      : { overallDiscountMode: mode, overallDiscountAmount: "0" }
+                  );
+                }}
+                aria-label="Total discount type"
+                className="rounded border border-blue-200 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-700 outline-none"
+              >
+                <option value="percent">%</option>
+                <option value="amount">KWD</option>
+              </select>
+              {draft.overallDiscountMode === "amount" ? (
+                <input
+                  type="number"
+                  min="0"
+                  step="0.001"
+                  value={draft.overallDiscountAmount}
+                  onChange={(e) => onChange({ overallDiscountAmount: e.target.value })}
+                  aria-label="Total discount amount"
+                  className="w-20 rounded border border-blue-200 bg-white px-1.5 py-1 text-right text-[11px] font-normal text-slate-700 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                />
+              ) : (
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.1"
+                  value={draft.overallDiscountPercent}
+                  onChange={(e) => onChange({ overallDiscountPercent: e.target.value })}
+                  aria-label="Total discount percent"
+                  className="w-14 rounded border border-blue-200 bg-white px-1.5 py-1 text-right text-[11px] font-normal text-slate-700 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                />
+              )}
             </label>
             {error && <span className="text-red-600">{error}</span>}
           </div>

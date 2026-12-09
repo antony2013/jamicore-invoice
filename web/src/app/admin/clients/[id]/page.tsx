@@ -18,6 +18,7 @@ import {
   Settings2,
   Store,
   Trash2,
+  X,
 } from "lucide-react";
 import AppShell from "@/components/AppShell";
 import PaymentTermDialog from "@/components/PaymentTermDialog";
@@ -115,6 +116,8 @@ export default function AdminClientDetailPage({
   const [monthInvoices, setMonthInvoices] = useState<any[]>([]);
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
   const [showInvoicePreview, setShowInvoicePreview] = useState(true);
+  // Work Details and Invoice Preview stay collapsed until their card is clicked.
+  const [openRecordPanel, setOpenRecordPanel] = useState<"work" | null>(null);
   const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
   const [recordError, setRecordError] = useState<string | null>(null);
@@ -395,9 +398,11 @@ export default function AdminClientDetailPage({
             profileDraft.billingType === "custom"
               ? profileDraft.billingTypeText.trim() || "custom"
               : profileDraft.billingType,
-          billingCycleDay: profileDraft.billingCycleDay
-            ? Number(profileDraft.billingCycleDay)
-            : null,
+          billingCycleDay: (() => {
+            const day = Number(profileDraft.billingCycleDay);
+            if (!profileDraft.billingCycleDay || !Number.isFinite(day)) return null;
+            return Math.min(28, Math.max(1, Math.floor(day)));
+          })(),
           baseFee: feeNumber,
           paymentTerms: resolvePaymentTerms(
             profileDraft.paymentTerms,
@@ -538,6 +543,7 @@ export default function AdminClientDetailPage({
       discountPercent: String(r.discountPercent ?? 0),
       overallDiscountPercent: String(r.overallDiscountPercent ?? 0),
       overallDiscountAmount: String(r.overallDiscountAmount ?? 0),
+      overallDiscountMode: Number(r.overallDiscountAmount ?? 0) > 0 ? "amount" : "percent",
       taxPercent: String(r.taxPercent ?? 0),
       recordDate: r.recordDate || "",
       status: r.status || "active",
@@ -566,8 +572,9 @@ export default function AdminClientDetailPage({
   const editDiscount = (editBase * Number(workDraft.discountPercent || 0)) / 100;
   const editNet = Math.max(0, editBase - editDiscount);
   const editOverall =
-    (editNet * Number(workDraft.overallDiscountPercent || 0)) / 100 +
-    Number(workDraft.overallDiscountAmount || 0);
+    workDraft.overallDiscountMode === "amount"
+      ? Number(workDraft.overallDiscountAmount || 0)
+      : (editNet * Number(workDraft.overallDiscountPercent || 0)) / 100;
   const editAmount =
     Math.max(0, editNet - editOverall) + (editNet * Number(workDraft.taxPercent || 0)) / 100;
 
@@ -583,8 +590,14 @@ export default function AdminClientDetailPage({
         quantity: Number(workDraft.quantity) || 0,
         rate: Number(workDraft.rate) || 0,
         discountPercent: Number(workDraft.discountPercent) || 0,
-        overallDiscountPercent: Number(workDraft.overallDiscountPercent) || 0,
-        overallDiscountAmount: Number(workDraft.overallDiscountAmount) || 0,
+        overallDiscountPercent:
+          workDraft.overallDiscountMode === "percent"
+            ? Number(workDraft.overallDiscountPercent) || 0
+            : 0,
+        overallDiscountAmount:
+          workDraft.overallDiscountMode === "amount"
+            ? Number(workDraft.overallDiscountAmount) || 0
+            : 0,
         taxPercent: Number(workDraft.taxPercent) || 0,
         amount: Number(editAmount.toFixed(3)),
         recordDate: workDraft.recordDate || null,
@@ -783,7 +796,6 @@ export default function AdminClientDetailPage({
   // A custom cycle is stored as the typed text (e.g. "3 months 15 days"),
   // so show it as-is instead of falling back to "Monthly".
   const billingLabel = billingTypeLabel(client?.billingType) || "Monthly";
-  const baseFeeLabel = formatMoney(baseFeeValue);
 
   const notificationLabels: Record<string, string> = {
     payment_update: "Payment update",
@@ -813,16 +825,7 @@ export default function AdminClientDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reminder]);
 
-  // The calendar picker keeps a full date for display, but only the day of
-  // month is stored — the cut-off repeats every month.
-  const cycleDateValue = profileDraft.billingCycleDay
-    ? (() => {
-        const d = new Date();
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-          Number(profileDraft.billingCycleDay)
-        ).padStart(2, "0")}`;
-      })()
-    : "";
+  // The cut-off repeats every month, so only the day of month is stored.
 
   async function generateMonthInvoice() {
     setInvoiceBusy("new");
@@ -1184,21 +1187,41 @@ export default function AdminClientDetailPage({
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-700">
-                    Billing Cycle (cut-off date)
+                    Billing Cycle (cut-off day)
                   </label>
-                  <input
-                    type="date"
-                    value={cycleDateValue}
-                    onChange={(e) => {
-                      const picked = e.target.value ? Number(e.target.value.slice(8, 10)) : 0;
-                      const day = picked >= 1 ? String(Math.min(picked, 28)) : "";
-                      setProfileDraft((p) => ({ ...p, billingCycleDay: day }));
-                    }}
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                  <div className="flex overflow-hidden rounded-lg border border-slate-300 focus-within:ring-2 focus-within:ring-blue-500">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={profileDraft.billingCycleDay}
+                      onChange={(e) =>
+                        setProfileDraft((p) => ({
+                          ...p,
+                          billingCycleDay: e.target.value.replace(/[^\d]/g, "").slice(0, 2),
+                        }))
+                      }
+                      onBlur={() => {
+                        const day = Number(profileDraft.billingCycleDay);
+                        setProfileDraft((p) => ({
+                          ...p,
+                          billingCycleDay:
+                            p.billingCycleDay && Number.isFinite(day)
+                              ? String(Math.min(28, Math.max(1, day)))
+                              : "",
+                        }));
+                      }}
+                      maxLength={2}
+                      placeholder="e.g. 25"
+                      aria-label="Billing cycle cut-off day"
+                      className="min-w-0 flex-1 px-2.5 py-1.5 text-xs outline-none"
+                    />
+                    <span className="border-l border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-semibold text-slate-500">
+                      Day
+                    </span>
+                  </div>
                   <p className="mt-1 text-[10px] text-slate-500">
-                    Pick any date — its day becomes the monthly cut-off. Work on or after it goes
-                    into next month&apos;s bill (like a credit card).
+                    Type the day of the month (1–28). Work on or after it goes into next month&apos;s
+                    bill (like a credit card).
                   </p>
                 </div>
                 <div>
@@ -1634,26 +1657,16 @@ export default function AdminClientDetailPage({
               </button>
               <button
                 type="button"
-                onClick={startAddWork}
+                onClick={() => {
+                  setOpenRecordPanel("work");
+                  startAddWork();
+                }}
                 disabled={addingWork || editingWorkId !== null}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" /> Add work
               </button>
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-500">
-              Client Base payment
-              <span className="ml-1.5 text-xs font-bold text-slate-900">{baseFeeLabel}</span>
-            </span>
-            <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700">
-              {billingLabel}
-            </span>
-            <span className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700">
-              {formatPaymentTerms(client?.paymentTerms)}
-            </span>
           </div>
 
           {notificationSent && (
@@ -1718,16 +1731,33 @@ export default function AdminClientDetailPage({
             </div>
           )}
 
-          <div className="mt-3 grid grid-cols-1 items-start gap-4 xl:grid-cols-2">
-            {/* Left panel: editable work details + payment summary */}
-            <div className="min-w-0 rounded-xl border border-slate-200 bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-                <div>
-                  <h4 className="text-sm font-bold text-slate-900">Work Details</h4>
-                  <p className="text-[11px] text-slate-500">Client work items and payment summary</p>
+          {/* Summary card: click to expand the work panel below. */}
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setOpenRecordPanel((p) => (p === "work" ? null : "work"))}
+              aria-expanded={openRecordPanel === "work"}
+              className={`w-full rounded-xl border p-4 text-left transition ${
+                openRecordPanel === "work"
+                  ? "border-blue-300 bg-blue-50/50"
+                  : "border-slate-200 bg-white hover:border-blue-200 hover:bg-blue-50/30"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
+                    <FileText className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900">Work Details</div>
+                    <div className="truncate text-[11px] text-slate-500">
+                      Client work items and payment summary · {workRecords.length} item
+                      {workRecords.length === 1 ? "" : "s"}
+                    </div>
+                  </div>
                 </div>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                  className={`flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                     paymentStatus === "Paid"
                       ? "bg-emerald-100 text-emerald-700"
                       : paymentStatus === "Unpaid"
@@ -1739,8 +1769,87 @@ export default function AdminClientDetailPage({
                 </span>
               </div>
 
-              <div className="p-4">
-                <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-100 pt-3 sm:grid-cols-3 xl:grid-cols-5">
+                {[
+                  { label: "Billing Type", value: billingLabel },
+                  { label: "Billing Cycle", value: billingCycleLabel(client?.billingCycleDay) },
+                  { label: "Base Service Fee", value: `${Number(client?.baseFee || 0).toFixed(3)} KWD` },
+                  { label: "Payment Terms", value: formatPaymentTerms(client?.paymentTerms) },
+                  {
+                    label: "Extra Work Charges",
+                    value: client?.extraWorkAllowed === false ? "Not allowed" : "Allowed",
+                  },
+                ].map((item) => (
+                  <div key={item.label} className="min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      {item.label}
+                    </div>
+                    <div className="mt-0.5 truncate text-xs font-semibold text-slate-900">
+                      {item.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg bg-slate-50 px-2 py-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Grand total
+                  </div>
+                  <div className="text-xs font-bold text-slate-900">{formatMoney(payableTotal)}</div>
+                </div>
+                <div className="rounded-lg bg-slate-50 px-2 py-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Paid
+                  </div>
+                  <div className="text-xs font-bold text-emerald-700">{formatMoney(amountPaid)}</div>
+                </div>
+                <div className="rounded-lg bg-slate-50 px-2 py-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Balance
+                  </div>
+                  <div className="text-xs font-bold text-amber-700">{formatMoney(balanceDue)}</div>
+                </div>
+              </div>
+              <div className="mt-2 text-[11px] font-semibold text-blue-700">
+                {openRecordPanel === "work" ? "Close work details" : "Open work details"} →
+              </div>
+            </button>
+          </div>
+
+          {openRecordPanel === "work" && (
+            <div className="mt-3 min-w-0 rounded-xl border border-slate-200 bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <div>
+                  <h4 className="text-sm font-bold text-slate-900">Work Details</h4>
+                  <p className="text-[11px] text-slate-500">Client work items and payment summary</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                      paymentStatus === "Paid"
+                        ? "bg-emerald-100 text-emerald-700"
+                        : paymentStatus === "Unpaid"
+                          ? "bg-slate-100 text-slate-600"
+                          : "bg-amber-100 text-amber-700"
+                    }`}
+                  >
+                    {paymentStatus}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setOpenRecordPanel(null)}
+                    aria-label="Close work details"
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 items-start gap-4 p-4 md:grid-cols-2">
+                <div className="min-w-0">
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
                   <table className="w-full min-w-[520px] text-[11px]">
                     <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
                       <tr>
@@ -1972,140 +2081,145 @@ export default function AdminClientDetailPage({
                   </div>
                   {paymentError && <p className="mt-2 text-xs text-red-600">{paymentError}</p>}
                 </form>
-              </div>
-            </div>
+                </div>
 
-            {/* Right panel: live invoice preview */}
-            <div className="min-w-0 rounded-xl border border-slate-200 bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-                <div className="flex items-center gap-2">
-                  {activeInvoice ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowInvoicePreview((v) => !v)}
-                      title={showInvoicePreview ? "Hide invoice preview" : "Show invoice preview"}
-                      aria-label={showInvoicePreview ? "Hide invoice preview" : "Show invoice preview"}
-                      aria-expanded={showInvoicePreview}
-                      className="rounded-md p-1 text-blue-600 hover:bg-blue-50"
-                    >
-                      {showInvoicePreview ? (
-                        <Eye className="h-4 w-4" />
-                      ) : (
-                        <EyeOff className="h-4 w-4" />
-                      )}
-                    </button>
-                  ) : (
-                    <EyeOff className="h-4 w-4 text-slate-300" />
-                  )}
-                  <h4 className="text-sm font-bold text-slate-900">Invoice Preview</h4>
-                </div>
-                <div className="flex items-center gap-2">
-                  {monthInvoices.length > 1 && (
-                    <select
-                      value={activeInvoice?.id ?? ""}
-                      onChange={(e) => setActiveInvoiceId(e.target.value)}
-                      className="rounded-lg border border-slate-300 px-2 py-1 text-[11px] outline-none"
-                    >
-                      {monthInvoices.map((inv) => (
-                        <option key={inv.id} value={inv.id}>
-                          {inv.invoiceNo}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <Link
-                    href="/admin/billing"
-                    className="text-[11px] font-semibold text-blue-700 hover:underline"
-                  >
-                    View all in Billing →
-                  </Link>
-                </div>
-              </div>
-              <div className="p-4">
-                {invoiceError && (
-                  <p className="mb-2 rounded-lg bg-red-50 p-2 text-[11px] text-red-700">
-                    {invoiceError}
-                  </p>
-                )}
-                {activeInvoice ? (
-                  showInvoicePreview ? (
-                    <InvoicePreviewCard
-                      invoice={{ ...activeInvoice, clientAddress: client?.address }}
-                      compact
-                    />
-                  ) : (
-                    <div className="rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center">
-                      <p className="text-xs font-medium text-slate-600">Invoice preview hidden.</p>
+                <div className="min-w-0 rounded-xl border border-slate-200 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {activeInvoice ? (
                       <button
                         type="button"
-                        onClick={() => setShowInvoicePreview(true)}
-                        className="mt-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        onClick={() => setShowInvoicePreview((v) => !v)}
+                        title={showInvoicePreview ? "Hide invoice preview" : "Show invoice preview"}
+                        aria-label={showInvoicePreview ? "Hide invoice preview" : "Show invoice preview"}
+                        aria-expanded={showInvoicePreview}
+                        className="rounded-md p-1 text-blue-600 hover:bg-blue-50"
                       >
-                        Show invoice
+                        {showInvoicePreview ? (
+                          <Eye className="h-4 w-4" />
+                        ) : (
+                          <EyeOff className="h-4 w-4" />
+                        )}
                       </button>
-                    </div>
-                  )
-                ) : (
-                  <div className="rounded-xl border border-dashed border-slate-300 px-4 py-10 text-center">
-                    <p className="text-xs font-medium text-slate-600">
-                      {loading ? "Loading invoice…" : "No monthly invoice yet."}
+                    ) : (
+                      <EyeOff className="h-4 w-4 text-slate-300" />
+                    )}
+                    <h5 className="text-sm font-bold text-slate-900">Invoice Preview</h5>
+                    {activeInvoice && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                        {activeInvoice.status}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {monthInvoices.length > 1 && (
+                      <select
+                        value={activeInvoice?.id ?? ""}
+                        onChange={(e) => setActiveInvoiceId(e.target.value)}
+                        className="rounded-lg border border-slate-300 px-2 py-1 text-[11px] outline-none"
+                      >
+                        {monthInvoices.map((inv) => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.invoiceNo}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <Link
+                      href="/admin/billing"
+                      className="text-[11px] font-semibold text-blue-700 hover:underline"
+                    >
+                      View all in Billing →
+                    </Link>
+                  </div>
+                </div>
+                <div className="mt-3">
+                  {invoiceError && (
+                    <p className="mb-2 rounded-lg bg-red-50 p-2 text-[11px] text-red-700">
+                      {invoiceError}
                     </p>
-                    {!loading && (
+                  )}
+                  {activeInvoice ? (
+                    showInvoicePreview ? (
+                      <InvoicePreviewCard
+                        invoice={{ ...activeInvoice, clientAddress: client?.address }}
+                        compact
+                      />
+                    ) : (
+                      <div className="rounded-xl border border-dashed border-slate-300 px-4 py-8 text-center">
+                        <p className="text-xs font-medium text-slate-600">Invoice preview hidden.</p>
+                        <button
+                          type="button"
+                          onClick={() => setShowInvoicePreview(true)}
+                          className="mt-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          Show invoice
+                        </button>
+                      </div>
+                    )
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-slate-300 px-4 py-10 text-center">
+                      <p className="text-xs font-medium text-slate-600">
+                        {loading ? "Loading invoice…" : "No monthly invoice yet."}
+                      </p>
+                      {!loading && (
+                        <button
+                          type="button"
+                          onClick={generateMonthInvoice}
+                          disabled={invoiceBusy === "new"}
+                          className="mt-2 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        >
+                          {invoiceBusy === "new" ? "Generating…" : "Generate this month"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                    {activeInvoice && (
+                      <Link
+                        href={`/admin/billing/invoices/${activeInvoice.id}`}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Open / Print
+                      </Link>
+                    )}
+                    {activeInvoice?.status === "open" && (
                       <button
                         type="button"
-                        onClick={generateMonthInvoice}
-                        disabled={invoiceBusy === "new"}
-                        className="mt-2 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                        disabled={invoiceBusy === activeInvoice.id}
+                        onClick={() => workInvoiceAction(activeInvoice.id, "close")}
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
-                        {invoiceBusy === "new" ? "Generating…" : "Generate this month"}
+                        {invoiceBusy === activeInvoice.id ? "Saving…" : "Complete invoice"}
+                      </button>
+                    )}
+                    {activeInvoice?.status === "closed" && (
+                      <button
+                        type="button"
+                        disabled={invoiceBusy === activeInvoice.id}
+                        onClick={() => workInvoiceAction(activeInvoice.id, "send")}
+                        className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                      >
+                        {invoiceBusy === activeInvoice.id ? "Sending…" : "Save & Send Notification"}
+                      </button>
+                    )}
+                    {(activeInvoice?.status === "closed" || activeInvoice?.status === "sent") && (
+                      <button
+                        type="button"
+                        disabled={invoiceBusy === activeInvoice.id}
+                        onClick={() => workInvoiceAction(activeInvoice.id, "reopen")}
+                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Reopen
                       </button>
                     )}
                   </div>
-                )}
-
-                <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                  {activeInvoice && (
-                    <Link
-                      href={`/admin/billing/invoices/${activeInvoice.id}`}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      Open / Print
-                    </Link>
-                  )}
-                  {activeInvoice?.status === "open" && (
-                    <button
-                      type="button"
-                      disabled={invoiceBusy === activeInvoice.id}
-                      onClick={() => workInvoiceAction(activeInvoice.id, "close")}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      {invoiceBusy === activeInvoice.id ? "Saving…" : "Complete invoice"}
-                    </button>
-                  )}
-                  {activeInvoice?.status === "closed" && (
-                    <button
-                      type="button"
-                      disabled={invoiceBusy === activeInvoice.id}
-                      onClick={() => workInvoiceAction(activeInvoice.id, "send")}
-                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-                    >
-                      {invoiceBusy === activeInvoice.id ? "Sending…" : "Save & Send Notification"}
-                    </button>
-                  )}
-                  {(activeInvoice?.status === "closed" || activeInvoice?.status === "sent") && (
-                    <button
-                      type="button"
-                      disabled={invoiceBusy === activeInvoice.id}
-                      onClick={() => workInvoiceAction(activeInvoice.id, "reopen")}
-                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      Reopen
-                    </button>
-                  )}
+                </div>
                 </div>
               </div>
             </div>
-          </div>
+          )}
 
           <div className="mt-4 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
             <div className="rounded-xl border border-slate-200 bg-white p-4">
