@@ -10,6 +10,7 @@ type Invoice = {
   id: string;
   invoiceNo: string;
   clientName: string;
+  clientAddress?: string | null;
   billMonth: string;
   periodStart: string;
   periodEnd: string;
@@ -19,6 +20,12 @@ type Invoice = {
   discount: string | number;
   tax: string | number;
   total: string | number;
+  invoiceDate?: string | null;
+  dueDate?: string | null;
+  amountPaid?: string | number | null;
+  balanceDue?: string | number | null;
+  paymentStatus?: string | null;
+  payments?: Array<{ amount: string | number; date?: string | null }> | null;
   lines: Array<{
     recordId: string;
     title: string;

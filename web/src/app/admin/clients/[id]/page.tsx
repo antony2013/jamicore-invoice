@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   BellRing,
   Building2,
+  Check,
   ChevronDown,
   Eye,
   EyeOff,
@@ -28,7 +29,7 @@ import ReportDeleteDialog from "@/components/ReportDeleteDialog";
 import ReportFileCard from "@/components/ReportFileCard";
 import { CLIENT_RECORD_STATUS_LABELS, isReceivedPayment } from "@/lib/client-records";
 import { computeDueDate } from "@/lib/payment-due";
-import { billingCycleLabel } from "@/lib/billing-cycle";
+import { billMonthFor, billingCycleLabel } from "@/lib/billing-cycle";
 import {
   BILLING_TYPE_LABELS,
   BUSINESS_TYPE_LABELS,
@@ -55,6 +56,57 @@ const RUNNING_STATUSES = new Set<string>(["uploaded", "assigned", "in_review", "
 function formatMoney(value: number) {
   const safe = Number.isFinite(value) ? value : 0;
   return `${safe.toLocaleString("en-US", { maximumFractionDigits: 3 })} KWD`;
+}
+
+/** Short, readable day used by the work table (e.g. 26 Nov 2026). */
+function formatDay(value?: string | null) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+/** "2026-12" -> "Dec 2026", used by the work-details month filter. */
+function monthLabel(billMonth: string) {
+  const [year, month] = billMonth.split("-").map(Number);
+  if (!year || !month) return billMonth;
+  return new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString("en-GB", {
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+/** Work-money columns summed once so the all-time and month views agree. */
+function sumWorkRows(rows: any[]) {
+  let subtotal = 0;
+  let discount = 0;
+  let tax = 0;
+  let total = 0;
+  for (const r of rows) {
+    const base = Number(r.quantity || 0) * Number(r.rate || 0);
+    const amount = Number(r.amount || 0);
+    total += amount;
+    if (base <= 0) {
+      subtotal += amount;
+      continue;
+    }
+    subtotal += base;
+    const lineDiscount = (base * Number(r.discountPercent || 0)) / 100;
+    discount +=
+      lineDiscount +
+      ((base - lineDiscount) * Number(r.overallDiscountPercent || 0)) / 100 +
+      Number(r.overallDiscountAmount || 0);
+    tax += ((base - lineDiscount) * Number(r.taxPercent ?? 0)) / 100;
+  }
+  return { subtotal, discount, tax, total };
+}
+
+/** Paid / partially paid / unpaid, shared by the panel and the invoice. */
+function paymentStatusFor(payable: number, paid: number) {
+  if (payable <= 0) return paid > 0 ? "Advance Paid" : "Unpaid";
+  if (paid >= payable - 0.0005) return "Paid";
+  return paid > 0 ? "Partially Paid" : "Unpaid";
 }
 
 export default function AdminClientDetailPage({
@@ -116,6 +168,9 @@ export default function AdminClientDetailPage({
   const [monthInvoices, setMonthInvoices] = useState<any[]>([]);
   const [activeInvoiceId, setActiveInvoiceId] = useState<string | null>(null);
   const [showInvoicePreview, setShowInvoicePreview] = useState(true);
+  // Work Details month filter: "" follows the invoice on screen, "all" shows
+  // every month, otherwise a "YYYY-MM" bill month.
+  const [workMonth, setWorkMonth] = useState("");
   // Work Details and Invoice Preview stay collapsed until their card is clicked.
   const [openRecordPanel, setOpenRecordPanel] = useState<"work" | null>(null);
   const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
@@ -129,6 +184,12 @@ export default function AdminClientDetailPage({
   // notifications and the automatic reminder all live in this one section.
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  // Base service fee is editable from the work details totals, not just the
+  // client profile dialog.
+  const [baseFeeDraft, setBaseFeeDraft] = useState("0");
+  const [editingBaseFee, setEditingBaseFee] = useState(false);
+  const [savingBaseFee, setSavingBaseFee] = useState(false);
+  const [baseFeeError, setBaseFeeError] = useState<string | null>(null);
   const [payDraft, setPayDraft] = useState({
     title: "",
     amount: "0",
@@ -532,6 +593,33 @@ export default function AdminClientDetailPage({
     }
   }
 
+  /** Inline save for the monthly base service fee shown in the work totals. */
+  async function saveBaseFee() {
+    const value = Number(baseFeeDraft);
+    if (!Number.isFinite(value) || value < 0) {
+      setBaseFeeError("Base service fee must be 0 or more.");
+      return;
+    }
+    setSavingBaseFee(true);
+    setBaseFeeError(null);
+    try {
+      const res = await fetch(`/api/clients/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ baseFee: value }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not save base service fee.");
+      setClient((prev: any) => (prev ? { ...prev, ...data.client } : prev));
+      setEditingBaseFee(false);
+      await load();
+    } catch (err: any) {
+      setBaseFeeError(err.message || "Could not save base service fee.");
+    } finally {
+      setSavingBaseFee(false);
+    }
+  }
+
   function startEditWork(r: any) {
     setAddingWork(false);
     setEditingWorkId(r.id);
@@ -712,6 +800,11 @@ export default function AdminClientDetailPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  // Keep the inline fee input in sync with the saved client value.
+  useEffect(() => {
+    setBaseFeeDraft(String(client?.baseFee ?? "0"));
+  }, [client?.baseFee]);
+
   const workspaceTiles = [
     {
       href: `/admin/clients/${id}/reports`,
@@ -745,25 +838,6 @@ export default function AdminClientDetailPage({
   const workRecords = records.filter(
     (r) => r.type === "service" && r.status !== "cancelled"
   );
-  const subtotal = workRecords.reduce((sum, r) => {
-    const base = Number(r.quantity || 0) * Number(r.rate || 0);
-    return sum + (base > 0 ? base : Number(r.amount || 0));
-  }, 0);
-  const discountTotal = workRecords.reduce((sum, r) => {
-    const base = Number(r.quantity || 0) * Number(r.rate || 0);
-    if (base <= 0) return sum;
-    const lineDiscount = (base * Number(r.discountPercent || 0)) / 100;
-    const overallDiscount =
-      ((base - lineDiscount) * Number(r.overallDiscountPercent || 0)) / 100 +
-      Number(r.overallDiscountAmount || 0);
-    return sum + lineDiscount + overallDiscount;
-  }, 0);
-  const taxTotal = workRecords.reduce((sum, r) => {
-    const base = Number(r.quantity || 0) * Number(r.rate || 0);
-    if (base <= 0) return sum;
-    const discount = (base * Number(r.discountPercent || 0)) / 100;
-    return sum + ((base - discount) * Number(r.taxPercent ?? 0)) / 100;
-  }, 0);
   const grandTotal = workRecords.reduce((sum, r) => sum + Number(r.amount || 0), 0);
 
   const paymentRecords = records
@@ -780,19 +854,42 @@ export default function AdminClientDetailPage({
   const payableTotal = grandTotal + baseFeeValue;
   const amountPaid = paidTotal;
   const balanceDue = Math.max(0, payableTotal - amountPaid);
-  const paymentStatus =
-    payableTotal <= 0
-      ? amountPaid > 0
-        ? "Advance Paid"
-        : "Unpaid"
-      : amountPaid >= payableTotal - 0.0005
-        ? "Paid"
-        : amountPaid > 0
-          ? "Partially Paid"
-          : "Unpaid";
+  const paymentStatus = paymentStatusFor(payableTotal, amountPaid);
 
   const activeInvoice =
     monthInvoices.find((inv) => inv.id === activeInvoiceId) ?? monthInvoices[0] ?? null;
+
+  // Work Details shows one bill month at a time (default: the invoice on
+  // screen) so its rows and totals line up with the invoice document.
+  const workMonths = Array.from(
+    new Set(
+      [
+        ...workRecords.map((r) => billMonthFor(r.recordDate || r.createdAt, client?.billingCycleDay)),
+        ...monthInvoices.map((inv) => inv.billMonth),
+      ].filter(Boolean) as string[]
+    )
+  ).sort();
+  const panelMonth =
+    workMonth === "all" ? null : workMonth || activeInvoice?.billMonth || null;
+  const panelWorkRecords = panelMonth
+    ? workRecords.filter(
+        (r) => billMonthFor(r.recordDate || r.createdAt, client?.billingCycleDay) === panelMonth
+      )
+    : workRecords;
+  const panelTotals = sumWorkRows(panelWorkRecords);
+  const panelPaidTotal = panelMonth
+    ? paymentRecords
+        .filter(
+          (r) =>
+            isReceivedPayment(r.status) &&
+            billMonthFor(r.recordDate || r.createdAt, client?.billingCycleDay) === panelMonth
+        )
+        .reduce((sum, r) => sum + Number(r.amount || 0), 0)
+    : paidTotal;
+  const panelPayableTotal = panelTotals.total + baseFeeValue;
+  const panelBalanceDue = Math.max(0, panelPayableTotal - panelPaidTotal);
+  const panelPaymentStatus = paymentStatusFor(panelPayableTotal, panelPaidTotal);
+
   // A custom cycle is stored as the typed text (e.g. "3 months 15 days"),
   // so show it as-is instead of falling back to "Monthly".
   const billingLabel = billingTypeLabel(client?.billingType) || "Monthly";
@@ -1818,23 +1915,58 @@ export default function AdminClientDetailPage({
           </div>
 
           {openRecordPanel === "work" && (
-            <div className="mt-3 min-w-0 rounded-xl border border-slate-200 bg-white">
+            <div className="wd-panel mt-3 min-w-0 rounded-xl border border-slate-200 bg-white">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-sm font-bold text-slate-900">Work Details</h4>
                   <p className="text-[11px] text-slate-500">Client work items and payment summary</p>
+                  {activeInvoice && (
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-slate-500">
+                      <span className="font-semibold text-slate-700">{activeInvoice.invoiceNo}</span>
+                      <span className="text-slate-400">·</span>
+                      <span>
+                        {formatDay(activeInvoice.periodStart)} → {formatDay(activeInvoice.periodEnd)}
+                      </span>
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
+                  <select
+                    value={workMonth}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setWorkMonth(value);
+                      const match =
+                        value && value !== "all"
+                          ? monthInvoices.find((inv) => inv.billMonth === value)
+                          : null;
+                      if (match) setActiveInvoiceId(match.id);
+                    }}
+                    aria-label="Work details month"
+                    className="rounded-lg border border-slate-300 px-2 py-1 text-[11px] outline-none"
+                  >
+                    <option value="">
+                      {activeInvoice
+                        ? `Invoice month · ${monthLabel(activeInvoice.billMonth)}`
+                        : "All months"}
+                    </option>
+                    {activeInvoice && <option value="all">All months</option>}
+                    {workMonths.map((month) => (
+                      <option key={month} value={month}>
+                        {monthLabel(month)}
+                      </option>
+                    ))}
+                  </select>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                      paymentStatus === "Paid"
+                      panelPaymentStatus === "Paid"
                         ? "bg-emerald-100 text-emerald-700"
-                        : paymentStatus === "Unpaid"
+                        : panelPaymentStatus === "Unpaid"
                           ? "bg-slate-100 text-slate-600"
                           : "bg-amber-100 text-amber-700"
                     }`}
                   >
-                    {paymentStatus}
+                    {panelPaymentStatus}
                   </span>
                   <button
                     type="button"
@@ -1847,12 +1979,13 @@ export default function AdminClientDetailPage({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 items-start gap-4 p-4 md:grid-cols-2">
+              <div className="wd-split p-4">
                 <div className="min-w-0">
                   <div className="overflow-x-auto rounded-lg border border-slate-200">
-                  <table className="w-full min-w-[520px] text-[11px]">
+                  <table className="w-full min-w-[560px] text-[11px]">
                     <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
                       <tr>
+                        <th className="px-1.5 py-2 text-left font-semibold">Date</th>
                         <th className="px-2 py-2 text-left font-semibold">Category</th>
                         <th className="px-2 py-2 text-left font-semibold">Description</th>
                         <th className="px-1.5 py-2 text-right font-semibold">Qty</th>
@@ -1866,15 +1999,17 @@ export default function AdminClientDetailPage({
                     <tbody className="divide-y divide-slate-100">
                       {workRecords.length === 0 && !addingWork ? (
                         <tr>
-                          <td colSpan={8} className="px-3 py-8 text-center text-slate-400">
+                          <td colSpan={9} className="px-3 py-8 text-center text-slate-400">
                             {loading
                               ? "Loading work details…"
-                              : "No work items yet. Use Add Work Item to create one."}
+                              : panelMonth
+                                ? `No work items in ${monthLabel(panelMonth)}.`
+                                : "No work items yet. Use Add Work Item to create one."}
                           </td>
                         </tr>
                       ) : (
                         <>
-                          {workRecords.map((r) =>
+                          {panelWorkRecords.map((r) =>
                           editingWorkId === r.id ? (
                             <WorkRowEditor
                               key={r.id}
@@ -1888,6 +2023,9 @@ export default function AdminClientDetailPage({
                             />
                           ) : (
                             <tr key={r.id}>
+                              <td className="whitespace-nowrap px-1.5 py-1.5 text-slate-600">
+                                {formatDay(r.recordDate)}
+                              </td>
                               <td className="px-2 py-1.5 font-medium text-slate-800">
                                 {r.workCategory || "—"}
                               </td>
@@ -1960,7 +2098,7 @@ export default function AdminClientDetailPage({
                   <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-500">
                     Total Discount
                     <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-800">
-                      {formatMoney(discountTotal)}
+                      {formatMoney(panelTotals.discount)}
                     </span>
                   </div>
                 </div>
@@ -1985,48 +2123,136 @@ export default function AdminClientDetailPage({
                 </div>
 
                 <div className="ml-auto mt-3 w-full max-w-sm space-y-1 rounded-lg bg-slate-50 p-3 text-xs">
+                  <div className="mb-1 flex items-center justify-between border-b border-slate-200 pb-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      {panelMonth ? monthLabel(panelMonth) : "All months"}
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {panelWorkRecords.length} item{panelWorkRecords.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
                   <div className="flex justify-between text-slate-600">
                     <span>Subtotal</span>
-                    <span className="font-medium text-slate-800">{formatMoney(subtotal)}</span>
+                    <span className="font-medium text-slate-800">
+                      {formatMoney(panelTotals.subtotal)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-slate-600">
                     <span>Discount Total</span>
-                    <span className="font-medium text-slate-800">−{formatMoney(discountTotal)}</span>
+                    <span className="font-medium text-slate-800">
+                      −{formatMoney(panelTotals.discount)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-slate-600">
                     <span>Tax Total</span>
-                    <span className="font-medium text-slate-800">{formatMoney(taxTotal)}</span>
+                    <span className="font-medium text-slate-800">{formatMoney(panelTotals.tax)}</span>
                   </div>
-                  {baseFeeValue > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Monthly base fee</span>
-                      <span className="font-medium text-slate-800">{formatMoney(baseFeeValue)}</span>
-                    </div>
-                  )}
+                  <div className="border-t border-slate-200 pt-1.5 text-slate-600">
+                    {editingBaseFee ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Base Service Fee</span>
+                        <span className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            autoFocus
+                            value={baseFeeDraft}
+                            onChange={(e) => setBaseFeeDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") saveBaseFee();
+                              if (e.key === "Escape") {
+                                setEditingBaseFee(false);
+                                setBaseFeeDraft(String(client?.baseFee ?? "0"));
+                              }
+                            }}
+                            aria-label="Base service fee"
+                            className="w-24 rounded-md border border-slate-300 px-1.5 py-0.5 text-right text-[11px] text-slate-800 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                          <span className="text-[10px] font-semibold uppercase text-slate-500">
+                            KWD
+                          </span>
+                          <button
+                            type="button"
+                            onClick={saveBaseFee}
+                            disabled={savingBaseFee}
+                            title="Save base service fee"
+                            aria-label="Save base service fee"
+                            className="rounded bg-slate-900 p-1 text-white hover:bg-slate-800 disabled:opacity-50"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBaseFee(false);
+                              setBaseFeeError(null);
+                              setBaseFeeDraft(String(client?.baseFee ?? "0"));
+                            }}
+                            title="Cancel"
+                            aria-label="Cancel base service fee"
+                            className="rounded border border-slate-300 p-1 text-slate-600 hover:bg-slate-100"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Base Service Fee</span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="font-medium text-slate-800">
+                            {formatMoney(Number(client?.baseFee || 0))}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBaseFee(true);
+                              setBaseFeeError(null);
+                              setBaseFeeDraft(String(client?.baseFee ?? "0"));
+                            }}
+                            title="Edit base service fee"
+                            aria-label="Edit base service fee"
+                            className="rounded border border-slate-200 p-1 text-blue-600 hover:bg-blue-50"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        </span>
+                      </div>
+                    )}
+                    {baseFeeError && (
+                      <p className="mt-1 text-[10px] text-red-600">{baseFeeError}</p>
+                    )}
+                    {client?.billingType !== "monthly" && (
+                      <p className="mt-0.5 text-[10px] text-slate-400">
+                        Billed only on monthly plans.
+                      </p>
+                    )}
+                  </div>
                   <div className="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-slate-900">
                     <span>Grand Total</span>
-                    <span>{formatMoney(payableTotal)}</span>
+                    <span>{formatMoney(panelPayableTotal)}</span>
                   </div>
                   <div className="flex justify-between text-emerald-700">
                     <span>Amount Paid</span>
-                    <span className="font-semibold">{formatMoney(amountPaid)}</span>
+                    <span className="font-semibold">{formatMoney(panelPaidTotal)}</span>
                   </div>
                   <div className="flex justify-between font-semibold text-amber-700">
                     <span>Balance Due</span>
-                    <span>{formatMoney(balanceDue)}</span>
+                    <span>{formatMoney(panelBalanceDue)}</span>
                   </div>
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-slate-500">Payment Status</span>
                     <span
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                        paymentStatus === "Paid"
+                        panelPaymentStatus === "Paid"
                           ? "bg-emerald-100 text-emerald-700"
-                          : paymentStatus === "Unpaid"
+                          : panelPaymentStatus === "Unpaid"
                             ? "bg-slate-200 text-slate-600"
                             : "bg-amber-100 text-amber-700"
                       }`}
                     >
-                      {paymentStatus}
+                      {panelPaymentStatus}
                     </span>
                   </div>
                 </div>
@@ -2073,7 +2299,16 @@ export default function AdminClientDetailPage({
                     </select>
                     <button
                       type="submit"
-                      disabled={savingPayment}
+                      disabled={
+                        savingPayment || !payDraft.recordDate || Number(payDraft.amount) <= 0
+                      }
+                      title={
+                        Number(payDraft.amount) <= 0
+                          ? "Enter an amount greater than 0"
+                          : payDraft.recordDate
+                            ? undefined
+                            : "Select the payment date first"
+                      }
                       className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
                       {savingPayment ? "Saving…" : "Pay"}

@@ -268,6 +268,24 @@ video {
   }
 }
 
+/* Work Details split: phones and narrow windows stay single column; the two
+   columns only appear when the panel itself is wide enough to hold the work
+   table and the invoice side by side without squeezing either. */
+.wd-panel {
+  container-type: inline-size;
+}
+.wd-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+@container (min-width: 1040px) {
+  .wd-split {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
 /* Account-details tile jump target: highlight the card it lands on. */
 #client-details.dc-jump-highlight {
   outline: 2px solid #bfdbfe;
@@ -298,6 +316,12 @@ video {
     border-radius: 0 !important;
     box-shadow: none !important;
     padding: 0 !important;
+  }
+  /* The brand band and total bar must keep their fills on paper. */
+  #invoice-document,
+  #invoice-document * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
   #invoice-document tr {
     break-inside: avoid;

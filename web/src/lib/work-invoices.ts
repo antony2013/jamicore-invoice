@@ -2,6 +2,8 @@ import { and, count, eq, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { workInvoices, clientMessages, clientRecords, clients } from "@/db/schema";
 import { billMonthFor } from "@/lib/billing-cycle";
+import { isReceivedPayment } from "@/lib/client-records";
+import { computeDueDate } from "@/lib/payment-due";
 import { writeAudit } from "@/lib/audit";
 import { BadRequestError, NotFoundError } from "@/lib/http-errors";
 
@@ -208,6 +210,43 @@ export async function ensureInvoice(clientId: string, billMonth?: string) {
   );
 }
 
+/** Payments received for this bill month, so the invoice shows what is still due. */
+async function paymentPosition(
+  clientId: string,
+  billMonth: string,
+  cycleDay: number | null | undefined,
+  total: number
+) {
+  const rows = await db.query.clientRecords.findMany({
+    where: and(eq(clientRecords.clientId, clientId), eq(clientRecords.type, "payment")),
+    columns: { amount: true, status: true, recordDate: true, createdAt: true },
+  });
+  const payments = rows
+    .filter(
+      (p) =>
+        isReceivedPayment(p.status) &&
+        billMonthFor(p.recordDate || p.createdAt, cycleDay) === billMonth
+    )
+    .map((p) => ({
+      amount: num(p.amount),
+      date: dayKey(p.recordDate || p.createdAt),
+    }))
+    .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+  const amountPaid = round3(payments.reduce((sum, p) => sum + p.amount, 0));
+  const balanceDue = Math.max(0, round3(total - amountPaid));
+  const paymentStatus =
+    total <= 0
+      ? amountPaid > 0
+        ? "Advance Paid"
+        : "Unpaid"
+      : amountPaid >= total - 0.0005
+        ? "Paid"
+        : amountPaid > 0
+          ? "Partially Paid"
+          : "Unpaid";
+  return { amountPaid, balanceDue, paymentStatus, payments };
+}
+
 /** Stored totals for closed/sent invoices, fresh totals for the open draft. */
 export async function invoiceView(row: typeof workInvoices.$inferSelect) {
   const client = await db.query.clients.findFirst({
@@ -219,6 +258,7 @@ export async function invoiceView(row: typeof workInvoices.$inferSelect) {
       billingCycleDay: true,
       billingType: true,
       baseFee: true,
+      paymentTerms: true,
     },
   });
   // The printable page reads this view directly, so identity travels with it.
@@ -226,11 +266,30 @@ export async function invoiceView(row: typeof workInvoices.$inferSelect) {
     clientName: client?.name ?? "Unknown client",
     clientAddress: client?.address ?? null,
   };
-  if (row.status !== "open" || !client) return { ...row, ...identity };
-  const totals = totalsFor(client, await workRows(row.clientId), row.billMonth);
+  const totals =
+    row.status === "open" && client ? totalsFor(client, await workRows(row.clientId), row.billMonth) : null;
+  const total = totals ? totals.total : num(row.total);
+  const position = await paymentPosition(
+    row.clientId,
+    row.billMonth,
+    client?.billingCycleDay,
+    total
+  );
+  // Statement dates: issued when the invoice row was created, due from the
+  // newest work line (or the period end for a frozen invoice) plus the terms.
+  const invoiceDate = dayKey(row.createdAt) ?? row.periodEnd;
+  const lastWorkDate = totals
+    ? totals.lines[totals.lines.length - 1]?.recordDate ?? null
+    : row.periodEnd;
+  const dueDate =
+    dayKey(computeDueDate(lastWorkDate, row.createdAt, client?.paymentTerms)) ?? invoiceDate;
+  const dates = { invoiceDate, dueDate };
+  if (!totals || !client) return { ...row, ...identity, ...position, ...dates };
   return {
     ...row,
     ...identity,
+    ...position,
+    ...dates,
     lines: totals.lines as unknown as Record<string, unknown>[],
     baseFee: String(totals.baseFee),
     subtotal: String(totals.subtotal),

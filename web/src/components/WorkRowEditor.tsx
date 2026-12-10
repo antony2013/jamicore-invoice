@@ -63,6 +63,15 @@ export default function WorkRowEditor({
     <Fragment>
       <tr className="bg-blue-50/60">
         <td className="px-1.5 py-1.5">
+          <input
+            type="date"
+            value={draft.recordDate}
+            onChange={(e) => onChange({ recordDate: e.target.value })}
+            aria-label="Work date"
+            className="rounded border border-blue-300 bg-white px-1 py-1 text-[11px] outline-none"
+          />
+        </td>
+        <td className="px-1.5 py-1.5">
           <select
             value={draft.workCategory}
             onChange={(e) => onChange({ workCategory: e.target.value })}
@@ -157,17 +166,8 @@ export default function WorkRowEditor({
         </td>
       </tr>
       <tr className="bg-blue-50/30">
-        <td colSpan={8} className="px-2 pb-2">
+        <td colSpan={9} className="px-2 pb-2">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[10px] font-semibold text-slate-500">
-            <label className="flex items-center gap-1">
-              Date
-              <input
-                type="date"
-                value={draft.recordDate}
-                onChange={(e) => onChange({ recordDate: e.target.value })}
-                className="rounded border border-blue-200 bg-white px-1.5 py-1 text-[11px] font-normal text-slate-700 outline-none"
-              />
-            </label>
             <label className="flex items-center gap-1">
               Status
               <select
