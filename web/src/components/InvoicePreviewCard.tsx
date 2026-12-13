@@ -1,4 +1,5 @@
 import { displayInvoiceNo } from "@/lib/invoice-format";
+import { primaryServiceLabel } from "@/lib/client-profile";
 import { amountInWords } from "@/lib/number-words";
 
 type InvoiceLine = {
@@ -18,6 +19,8 @@ export type InvoicePreviewData = {
   invoiceNo: string;
   clientName: string;
   clientAddress?: string | null;
+  // Preset key or typed text; labels the base fee line on the invoice.
+  primaryService?: string | null;
   billMonth: string;
   periodStart: string;
   periodEnd: string;
@@ -250,7 +253,7 @@ export default function InvoicePreviewCard({
               </div>
               {baseFee > 0 && (
                 <div className="flex justify-between">
-                  <span>Monthly base fee</span>
+                  <span>{primaryServiceLabel(invoice.primaryService) || "Monthly base fee"}</span>
                   <span className="font-mono">{money(baseFee)}</span>
                 </div>
               )}

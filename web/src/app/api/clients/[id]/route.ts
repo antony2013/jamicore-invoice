@@ -13,7 +13,6 @@ import { writeAudit, getClientIp } from "@/lib/audit";
 import {
   BUSINESS_TYPES,
   CLIENT_STATUSES,
-  PRIMARY_SERVICES,
 } from "@/lib/client-profile";
 
 const phoneSchema = z
@@ -39,7 +38,8 @@ const updateClientSchema = z.object({
   contactPerson: z.string().trim().max(100).nullable().optional(),
   businessType: z.enum(BUSINESS_TYPES).optional(),
   registrationNumber: z.string().trim().max(100).nullable().optional(),
-  primaryService: z.enum(PRIMARY_SERVICES).nullable().optional(),
+  // Preset keys, or the text typed under "Other" (e.g. "Social Media").
+  primaryService: z.string().trim().min(1).max(100).nullable().optional(),
   serviceStartDate: z.string().trim().max(10).nullable().optional(),
   status: z.enum(CLIENT_STATUSES).optional(),
   // Custom billing cycles are stored as typed text (e.g. "6 months").

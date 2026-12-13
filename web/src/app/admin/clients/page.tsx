@@ -13,8 +13,10 @@ import {
   CLIENT_STATUS_LABELS,
   billingTypeLabel,
   formatPaymentTerms,
+  isPresetPrimaryService,
   PAYMENT_TERMS_LABELS,
   PRIMARY_SERVICE_LABELS,
+  primaryServiceLabel,
   BILLING_TYPES,
   BUSINESS_TYPES,
   CLIENT_STATUSES,
@@ -136,7 +138,7 @@ export default function AdminClientsPage() {
           ...(contactPerson.trim() ? { contactPerson: contactPerson.trim() } : {}),
           businessType,
           ...(registrationNumber.trim() ? { registrationNumber: registrationNumber.trim() } : {}),
-          primaryService,
+          primaryService: primaryService.trim() || "other",
           ...(serviceStartDate ? { serviceStartDate } : {}),
           status: clientStatus,
           billingType:
@@ -233,7 +235,7 @@ export default function AdminClientsPage() {
       c.phone ?? "",
       BUSINESS_TYPE_LABELS[c.businessType] ?? c.businessType ?? "",
       c.registrationNumber ?? "",
-      PRIMARY_SERVICE_LABELS[c.primaryService] ?? c.primaryService ?? "",
+      primaryServiceLabel(c.primaryService),
       c.serviceStartDate ?? "",
       CLIENT_STATUS_LABELS[c.status] ?? c.status ?? "",
       billingTypeLabel(c.billingType) || "",
@@ -435,14 +437,26 @@ export default function AdminClientsPage() {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Primary Service</label>
                   <select
-                    value={primaryService}
-                    onChange={(e) => setPrimaryService(e.target.value)}
+                    value={isPresetPrimaryService(primaryService) ? primaryService : "other"}
+                    onChange={(e) =>
+                      // "Other" clears the field so the typed service shows.
+                      setPrimaryService(e.target.value === "other" ? "" : e.target.value)
+                    }
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     {PRIMARY_SERVICES.map((v) => (
                       <option key={v} value={v}>{PRIMARY_SERVICE_LABELS[v]}</option>
                     ))}
                   </select>
+                  {!isPresetPrimaryService(primaryService) && (
+                    <input
+                      value={primaryService}
+                      onChange={(e) => setPrimaryService(e.target.value)}
+                      placeholder="Type your service"
+                      aria-label="Primary service (other)"
+                      className="mt-2 w-full px-3 py-2 border border-slate-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Service Start Date</label>
@@ -663,7 +677,7 @@ export default function AdminClientsPage() {
                 )}
                 {c.primaryService && (
                   <span className="text-[11px] text-slate-500">
-                    {PRIMARY_SERVICE_LABELS[c.primaryService] ?? c.primaryService}
+                    {primaryServiceLabel(c.primaryService)}
                   </span>
                 )}
                 {c.billingType === "monthly" && (

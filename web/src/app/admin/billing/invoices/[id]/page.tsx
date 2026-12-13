@@ -11,6 +11,7 @@ type Invoice = {
   invoiceNo: string;
   clientName: string;
   clientAddress?: string | null;
+  primaryService?: string | null;
   billMonth: string;
   periodStart: string;
   periodEnd: string;

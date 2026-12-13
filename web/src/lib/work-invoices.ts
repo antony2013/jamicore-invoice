@@ -259,12 +259,15 @@ export async function invoiceView(row: typeof workInvoices.$inferSelect) {
       billingType: true,
       baseFee: true,
       paymentTerms: true,
+      primaryService: true,
     },
   });
   // The printable page reads this view directly, so identity travels with it.
   const identity = {
     clientName: client?.name ?? "Unknown client",
     clientAddress: client?.address ?? null,
+    // Labels the base fee line on the invoice (e.g. "Primary Service").
+    primaryService: client?.primaryService ?? null,
   };
   const totals =
     row.status === "open" && client ? totalsFor(client, await workRows(row.clientId), row.billMonth) : null;

@@ -79,6 +79,22 @@ export const PRIMARY_SERVICE_LABELS: Record<string, string> = {
   other: "Other",
 };
 
+/** True only for the preset keys, so typed "Other" text stays in the box. */
+export function isPresetPrimaryService(value?: string | null): boolean {
+  return !!value && (PRIMARY_SERVICES as readonly string[]).includes(value);
+}
+
+// "Other" stores the service typed by hand (e.g. "Social Media"), the same way
+// a custom billing type keeps its text.
+export function primaryServiceLabel(value?: string | null): string {
+  const text = value?.trim();
+  if (!text) return "";
+  if ((PRIMARY_SERVICES as readonly string[]).includes(text)) {
+    return PRIMARY_SERVICE_LABELS[text] ?? text;
+  }
+  return text;
+}
+
 export const PAYMENT_TERMS_LABELS: Record<string, string> = {
   "10_days_after_approval": "10 Days After Approval",
   "15_days": "15 Days",

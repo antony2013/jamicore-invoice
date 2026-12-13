@@ -11,7 +11,6 @@ import { touchPresence } from "@/lib/presence";
 import {
   BUSINESS_TYPES,
   CLIENT_STATUSES,
-  PRIMARY_SERVICES,
 } from "@/lib/client-profile";
 
 const phoneSchema = z
@@ -39,7 +38,8 @@ const createClientSchema = z
     contactPerson: z.string().trim().max(100).optional(),
     businessType: z.enum(BUSINESS_TYPES).optional(),
     registrationNumber: z.string().trim().max(100).optional(),
-    primaryService: z.enum(PRIMARY_SERVICES).optional(),
+    // Preset keys, or the text typed under "Other" (e.g. "Social Media").
+    primaryService: z.string().trim().min(1).max(100).optional(),
     serviceStartDate: z.string().trim().max(10).optional(),
     status: z.enum(CLIENT_STATUSES).optional(),
     // Custom billing cycles are stored as typed text (e.g. "6 months").

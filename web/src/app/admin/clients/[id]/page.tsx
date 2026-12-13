@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  Search,
   Send,
   Settings2,
   Store,
@@ -27,7 +28,7 @@ import WorkRowEditor, { emptyWorkRow, type WorkRowDraft } from "@/components/Wor
 import InvoicePreviewCard from "@/components/InvoicePreviewCard";
 import ReportDeleteDialog from "@/components/ReportDeleteDialog";
 import ReportFileCard from "@/components/ReportFileCard";
-import { CLIENT_RECORD_STATUS_LABELS, isReceivedPayment } from "@/lib/client-records";
+import { isReceivedPayment } from "@/lib/client-records";
 import { computeDueDate } from "@/lib/payment-due";
 import { billMonthFor, billingCycleLabel } from "@/lib/billing-cycle";
 import {
@@ -36,8 +37,10 @@ import {
   CLIENT_STATUS_LABELS,
   billingTypeLabel,
   formatPaymentTerms,
+  isPresetPrimaryService,
   PAYMENT_TERMS_LABELS,
   PRIMARY_SERVICE_LABELS,
+  primaryServiceLabel,
   BILLING_TYPES,
   BUSINESS_TYPES,
   CLIENT_STATUSES,
@@ -109,6 +112,22 @@ function paymentStatusFor(payable: number, paid: number) {
   return paid > 0 ? "Partially Paid" : "Unpaid";
 }
 
+/** Payments table money: KWD 45.00, keeping fils when the row has them. */
+function tableMoney(value: number) {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `KWD ${safe.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 3,
+  })}`;
+}
+
+/** Table status chips keep the billing screen's green / amber / rose tones. */
+const PAY_STATUS_CHIP: Record<string, string> = {
+  Paid: "bg-emerald-100 text-emerald-700",
+  "Partially Paid": "bg-amber-100 text-amber-700",
+  "Not Paid": "bg-rose-100 text-rose-700",
+};
+
 export default function AdminClientDetailPage({
   params,
 }: {
@@ -171,6 +190,11 @@ export default function AdminClientDetailPage({
   // Work Details month filter: "" follows the invoice on screen, "all" shows
   // every month, otherwise a "YYYY-MM" bill month.
   const [workMonth, setWorkMonth] = useState("");
+  // Payments table filters: All / Paid / Not Paid / Partially Paid, sort and
+  // invoice search, mirroring the billing screen.
+  const [payFilter, setPayFilter] = useState<"All" | "Paid" | "Not Paid" | "Partially Paid">("All");
+  const [paySort, setPaySort] = useState("date_desc");
+  const [paySearch, setPaySearch] = useState("");
   // Work Details and Invoice Preview stay collapsed until their card is clicked.
   const [openRecordPanel, setOpenRecordPanel] = useState<"work" | null>(null);
   const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
@@ -194,7 +218,6 @@ export default function AdminClientDetailPage({
     title: "",
     amount: "0",
     recordDate: "",
-    status: "paid",
   });
   const [showNotificationForm, setShowNotificationForm] = useState(false);
   const [notificationKind, setNotificationKind] = useState("payment_update");
@@ -452,7 +475,7 @@ export default function AdminClientDetailPage({
           contactPerson: profileDraft.contactPerson.trim() || null,
           businessType: profileDraft.businessType,
           registrationNumber: profileDraft.registrationNumber.trim() || null,
-          primaryService: profileDraft.primaryService,
+          primaryService: profileDraft.primaryService.trim() || "other",
           serviceStartDate: profileDraft.serviceStartDate || null,
           status: profileDraft.status,
           billingType:
@@ -579,12 +602,14 @@ export default function AdminClientDetailPage({
           title: payDraft.title.trim() || "Payment received",
           amount: Number(payDraft.amount) || 0,
           recordDate: payDraft.recordDate || new Date().toISOString().slice(0, 10),
-          status: payDraft.status,
+          // Every entry from this form is money actually received; the
+          // paid/partial/advanced choice was removed on purpose.
+          status: "paid",
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Could not save payment.");
-      setPayDraft({ title: "", amount: "0", recordDate: "", status: "paid" });
+      setPayDraft({ title: "", amount: "0", recordDate: "" });
       await load();
     } catch (err: any) {
       setPaymentError(err.message || "Could not save payment.");
@@ -890,9 +915,62 @@ export default function AdminClientDetailPage({
   const panelBalanceDue = Math.max(0, panelPayableTotal - panelPaidTotal);
   const panelPaymentStatus = paymentStatusFor(panelPayableTotal, panelPaidTotal);
 
+  // Payments table: one row per bill month so the invoice number, total and
+  // status line up with the document instead of repeating a row per payment.
+  const paymentTableRows = workMonths.map((month) => {
+    const invoice = monthInvoices.find((inv) => inv.billMonth === month) ?? null;
+    const monthWork = workRecords.filter(
+      (r) => billMonthFor(r.recordDate || r.createdAt, client?.billingCycleDay) === month
+    );
+    const monthPayments = paymentRecords.filter(
+      (p) =>
+        isReceivedPayment(p.status) &&
+        billMonthFor(p.recordDate || p.createdAt, client?.billingCycleDay) === month
+    );
+    const total = sumWorkRows(monthWork).total + baseFeeValue;
+    const paid = monthPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const rawStatus = paymentStatusFor(total, paid);
+    const paymentDays = monthPayments
+      .map((p) => (p.recordDate || p.createdAt || "").slice(0, 10))
+      .filter(Boolean)
+      .sort();
+    return {
+      invoiceId: (invoice?.id as string | undefined) ?? null,
+      invoiceNo: (invoice?.invoiceNo as string | undefined) ?? null,
+      billMonth: month,
+      date: paymentDays[paymentDays.length - 1] || "—",
+      total,
+      paid,
+      status:
+        rawStatus === "Paid" || rawStatus === "Advance Paid"
+          ? "Paid"
+          : rawStatus === "Partially Paid"
+            ? "Partially Paid"
+            : "Not Paid",
+      payments: monthPayments as any[],
+    };
+  });
+
+  const payQuery = paySearch.trim().toLowerCase();
+  const visiblePaymentRows = paymentTableRows
+    .filter(
+      (r) =>
+        (payFilter === "All" || r.status === payFilter) &&
+        (!payQuery ||
+          (r.invoiceNo ?? "").toLowerCase().includes(payQuery) ||
+          monthLabel(r.billMonth).toLowerCase().includes(payQuery))
+    )
+    .sort((a, b) => {
+      if (paySort === "paid") return b.paid - a.paid;
+      if (paySort === "date_asc") return a.billMonth.localeCompare(b.billMonth);
+      return b.billMonth.localeCompare(a.billMonth);
+    });
+
   // A custom cycle is stored as the typed text (e.g. "3 months 15 days"),
   // so show it as-is instead of falling back to "Monthly".
   const billingLabel = billingTypeLabel(client?.billingType) || "Monthly";
+  // The base fee line is named after the client's primary service.
+  const baseFeeLabel = primaryServiceLabel(client?.primaryService) || "Base Service Fee";
 
   const notificationLabels: Record<string, string> = {
     payment_update: "Payment update",
@@ -1212,14 +1290,35 @@ export default function AdminClientDetailPage({
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-700">Primary Service</label>
                   <select
-                    value={profileDraft.primaryService}
-                    onChange={(e) => setProfileDraft((p) => ({ ...p, primaryService: e.target.value }))}
+                    value={
+                      isPresetPrimaryService(profileDraft.primaryService)
+                        ? profileDraft.primaryService
+                        : "other"
+                    }
+                    onChange={(e) =>
+                      setProfileDraft((p) => ({
+                        ...p,
+                        // Choosing "Other" clears the box so the typed text shows.
+                        primaryService: e.target.value === "other" ? "" : e.target.value,
+                      }))
+                    }
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
                   >
                     {PRIMARY_SERVICES.map((v) => (
                       <option key={v} value={v}>{PRIMARY_SERVICE_LABELS[v]}</option>
                     ))}
                   </select>
+                  {!isPresetPrimaryService(profileDraft.primaryService) && (
+                    <input
+                      value={profileDraft.primaryService}
+                      onChange={(e) =>
+                        setProfileDraft((p) => ({ ...p, primaryService: e.target.value }))
+                      }
+                      placeholder="Type your service"
+                      aria-label="Primary service (other)"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-700">Service Start Date</label>
@@ -1475,7 +1574,7 @@ export default function AdminClientDetailPage({
               <div>
                 <div className="text-[11px] text-slate-500">Primary Service</div>
                 <div className="text-xs text-slate-800">
-                  {PRIMARY_SERVICE_LABELS[client?.primaryService] ?? client?.primaryService ?? "—"}
+                  {primaryServiceLabel(client?.primaryService) || "—"}
                 </div>
               </div>
               <div>
@@ -1497,7 +1596,7 @@ export default function AdminClientDetailPage({
                 <div className="text-xs text-slate-800">{billingCycleLabel(client?.billingCycleDay)}</div>
               </div>
               <div>
-                <div className="text-[11px] text-slate-500">Base Service Fee</div>
+                <div className="text-[11px] text-slate-500">{baseFeeLabel}</div>
                 <div className="text-xs text-slate-800">{Number(client?.baseFee || 0).toFixed(3)} KWD</div>
               </div>
               <div>
@@ -1870,7 +1969,7 @@ export default function AdminClientDetailPage({
                 {[
                   { label: "Billing Type", value: billingLabel },
                   { label: "Billing Cycle", value: billingCycleLabel(client?.billingCycleDay) },
-                  { label: "Base Service Fee", value: `${Number(client?.baseFee || 0).toFixed(3)} KWD` },
+                  { label: baseFeeLabel, value: `${Number(client?.baseFee || 0).toFixed(3)} KWD` },
                   { label: "Payment Terms", value: formatPaymentTerms(client?.paymentTerms) },
                   {
                     label: "Extra Work Charges",
@@ -2150,7 +2249,7 @@ export default function AdminClientDetailPage({
                   <div className="border-t border-slate-200 pt-1.5 text-slate-600">
                     {editingBaseFee ? (
                       <div className="flex items-center justify-between gap-2">
-                        <span>Base Service Fee</span>
+                        <span>{baseFeeLabel}</span>
                         <span className="flex items-center gap-1">
                           <input
                             type="number"
@@ -2199,7 +2298,7 @@ export default function AdminClientDetailPage({
                       </div>
                     ) : (
                       <div className="flex items-center justify-between gap-2">
-                        <span>Base Service Fee</span>
+                        <span>{baseFeeLabel}</span>
                         <span className="flex items-center gap-1.5">
                           <span className="font-medium text-slate-800">
                             {formatMoney(Number(client?.baseFee || 0))}
@@ -2288,15 +2387,6 @@ export default function AdminClientDetailPage({
                         className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none"
                       />
                     </div>
-                    <select
-                      value={payDraft.status}
-                      onChange={(e) => setPayDraft((p) => ({ ...p, status: e.target.value }))}
-                      className="rounded-lg border border-slate-300 px-2 py-1.5 text-xs outline-none"
-                    >
-                      <option value="paid">Paid</option>
-                      <option value="partial">Partial</option>
-                      <option value="advanced">Advanced</option>
-                    </select>
                     <button
                       type="submit"
                       disabled={
@@ -2537,47 +2627,132 @@ export default function AdminClientDetailPage({
           </div>
 
           <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3">
-            <div className="mb-1 flex items-center justify-between gap-2">
+            <div className="mb-2 flex items-center justify-between gap-2">
               <h4 className="text-sm font-bold text-slate-900">Payments</h4>
               <span className="text-[11px] text-slate-500">
-                {paymentRecords.length} record{paymentRecords.length === 1 ? "" : "s"}
+                {paymentTableRows.length} invoice{paymentTableRows.length === 1 ? "" : "s"}
               </span>
             </div>
-            {paymentRecords.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-400">
-                {loading ? "Loading payments…" : "No payments recorded yet."}
-              </p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {paymentRecords.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-3 py-2">
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-slate-800">
-                        {r.title}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {r.recordDate || "—"} ·{" "}
-                        {CLIENT_RECORD_STATUS_LABELS[r.status] ?? r.status}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-900">
-                        {formatMoney(Number(r.amount || 0))}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => deleteRecord(r.id)}
-                        disabled={busyRecordId === r.id}
-                        title="Delete payment"
-                        className="rounded border border-red-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(["All", "Paid", "Not Paid", "Partially Paid"] as const).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setPayFilter(s)}
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                    payFilter === s
+                      ? "bg-blue-600 text-white"
+                      : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+              <span className="mx-0.5 h-5 w-px bg-slate-200" />
+              <select
+                value={paySort}
+                onChange={(e) => setPaySort(e.target.value)}
+                aria-label="Sort payments"
+                className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-[11px] text-slate-700 outline-none"
+              >
+                <option value="date_desc">Date (newest)</option>
+                <option value="date_asc">Date (oldest)</option>
+                <option value="paid">Amount Paid</option>
+              </select>
+              <label className="relative min-w-[150px] flex-1">
+                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  value={paySearch}
+                  onChange={(e) => setPaySearch(e.target.value)}
+                  placeholder="Search invoice..."
+                  className="h-8 w-full rounded-lg border border-slate-300 bg-white pl-8 pr-2 text-[11px] outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </label>
+            </div>
+
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full min-w-[540px] text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-2 py-2 font-semibold">Invoice #</th>
+                    <th className="px-2 py-2 font-semibold">Date</th>
+                    <th className="px-2 py-2 text-right font-semibold">Total Amount</th>
+                    <th className="px-2 py-2 text-right font-semibold">Paid Amount</th>
+                    <th className="px-2 py-2 font-semibold">Status</th>
+                    <th className="px-2 py-2 text-right font-semibold">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={6} className="px-2 py-8 text-center text-slate-400">
+                        Loading payments…
+                      </td>
+                    </tr>
+                  ) : visiblePaymentRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-2 py-8 text-center text-slate-400">
+                        {paymentTableRows.length === 0
+                          ? "No payments recorded yet."
+                          : "No payments match these filters."}
+                      </td>
+                    </tr>
+                  ) : (
+                    visiblePaymentRows.map((r) => (
+                      <tr key={r.billMonth} className="hover:bg-slate-50">
+                        <td className="px-2 py-2.5 font-mono text-[11px]">
+                          {r.invoiceNo ? (
+                            <Link
+                              href={`/admin/billing/invoices/${r.invoiceId}`}
+                              title="Open invoice document"
+                              className="text-blue-700 hover:underline"
+                            >
+                              {r.invoiceNo}
+                            </Link>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                          <div className="text-[10px] font-sans text-slate-400">
+                            {monthLabel(r.billMonth)}
+                          </div>
+                        </td>
+                        <td className="px-2 py-2.5 whitespace-nowrap text-slate-600">{r.date}</td>
+                        <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
+                          {tableMoney(r.total)}
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
+                          {tableMoney(r.paid)}
+                        </td>
+                        <td className="px-2 py-2.5">
+                          <span className={`dc-chip ${PAY_STATUS_CHIP[r.status]}`}>{r.status}</span>
+                        </td>
+                        <td className="px-2 py-2.5 text-right">
+                          {r.payments.length === 0 ? (
+                            <span className="text-[11px] text-slate-400">—</span>
+                          ) : (
+                            r.payments.map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => deleteRecord(p.id)}
+                                disabled={busyRecordId === p.id}
+                                title={`Delete payment ${formatMoney(Number(p.amount || 0))} · ${
+                                  p.recordDate || "no date"
+                                }`}
+                                className="ml-1 rounded border border-red-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            ))
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
