@@ -48,6 +48,8 @@ export const clients = pgTable("clients", {
   billingCycleDay: integer("billing_cycle_day"),
   // KWD keeps 3 decimals, hence scale 3. Stored as numeric, returned as text.
   baseFee: numeric("base_fee", { precision: 12, scale: 3 }).notNull().default("0"),
+  // When the base service fee is collected: "before_work" (advance) or "after_work".
+  feeTiming: text("fee_timing").notNull().default("after_work"),
   paymentTerms: text("payment_terms"),
   extraWorkAllowed: boolean("extra_work_allowed").notNull().default(true),
   internalNotes: text("internal_notes"),

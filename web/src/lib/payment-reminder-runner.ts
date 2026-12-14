@@ -9,7 +9,7 @@ import {
 import { computeDueDate, dateKey } from "@/lib/payment-due";
 import { isReceivedPayment } from "@/lib/client-records";
 import { billMonthFor } from "@/lib/billing-cycle";
-import { ensureInvoice, invoiceView } from "@/lib/work-invoices";
+import { currentBillMonth, ensureInvoice, invoiceView, periodFor } from "@/lib/work-invoices";
 
 function money(value: number) {
   return `${value.toLocaleString("en-US", { maximumFractionDigits: 3 })} KWD`;
@@ -25,7 +25,8 @@ async function invoiceBlock(clientId: string, billMonth: string) {
   if (!row) return null;
   const view = await invoiceView(row);
   const lines = Array.isArray(view.lines) ? view.lines : [];
-  if (!lines.length) return null;
+  const baseFee = Number(view.baseFee || 0);
+  if (!lines.length && baseFee <= 0) return null;
 
   const items = lines.slice(0, 8).map((line: any) => {
     const quantity = Number(line.quantity || 0);
@@ -73,7 +74,16 @@ export async function runPaymentReminders(clientId?: string) {
   for (const config of configs) {
     const client = await db.query.clients.findFirst({
       where: eq(clients.id, config.clientId),
-      columns: { id: true, name: true, paymentTerms: true, billingCycleDay: true, archivedAt: true },
+      columns: {
+        id: true,
+        name: true,
+        paymentTerms: true,
+        billingCycleDay: true,
+        billingType: true,
+        baseFee: true,
+        feeTiming: true,
+        archivedAt: true,
+      },
     });
     if (!client || client.archivedAt) continue;
 
@@ -84,9 +94,22 @@ export async function runPaymentReminders(clientId?: string) {
     const work = records.find(
       (r) => r.type === "service" && r.status !== "cancelled"
     );
-    if (!work) continue;
+    const isBeforeWork = (client as any).feeTiming === "before_work";
+    const baseFee = client.billingType === "monthly" ? Number(client.baseFee || 0) : 0;
 
-    const due = computeDueDate(work.recordDate, work.createdAt, client.paymentTerms);
+    if (!work && (!isBeforeWork || baseFee <= 0)) continue;
+
+    const activeMonth = isBeforeWork
+      ? currentBillMonth(client)
+      : billMonthFor(work!.recordDate || work!.createdAt, client.billingCycleDay);
+    const periodStart = activeMonth
+      ? periodFor(activeMonth, client.billingCycleDay).start
+      : null;
+
+    const due = isBeforeWork
+      ? computeDueDate(periodStart, new Date(), client.paymentTerms) ??
+        (periodStart ? new Date(periodStart) : null)
+      : computeDueDate(work!.recordDate, work!.createdAt, client.paymentTerms);
     if (!due) continue;
     const dueKey = dateKey(due);
     if (config.lastSentKey === dueKey) continue;
@@ -96,16 +119,17 @@ export async function runPaymentReminders(clientId?: string) {
     );
     if (dateKey(new Date()) < reminderDay) continue;
 
-    const grandTotal = records
+    const workTotal = records
       .filter((r) => r.type === "service" && r.status !== "cancelled")
       .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+    const grandTotal = workTotal + baseFee;
     const amountPaid = records
       .filter((r) => r.type === "payment" && isReceivedPayment(r.status))
       .reduce((sum, r) => sum + Number(r.amount || 0), 0);
     const balance = Math.max(0, grandTotal - amountPaid);
     if (balance <= 0) continue;
 
-    const billMonth = billMonthFor(work.recordDate || work.createdAt, client.billingCycleDay);
+    const billMonth = activeMonth;
     // The invoice carries its own number and work lines; a failure here must
     // never stop the reminder itself from going out.
     let block: string | null = null;

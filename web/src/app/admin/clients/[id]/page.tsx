@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useEffect, useRef, useState } from "react";
+import { Fragment, use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -31,6 +31,8 @@ import ReportFileCard from "@/components/ReportFileCard";
 import { isReceivedPayment } from "@/lib/client-records";
 import { computeDueDate } from "@/lib/payment-due";
 import { billMonthFor, billingCycleLabel } from "@/lib/billing-cycle";
+import { allocatePaymentsAcrossMonths } from "@/lib/payment-allocation";
+import { shareOrDownloadInvoicePdf } from "@/lib/invoice-pdf";
 import {
   BILLING_TYPE_LABELS,
   BUSINESS_TYPE_LABELS,
@@ -108,6 +110,7 @@ function sumWorkRows(rows: any[]) {
 /** Paid / partially paid / unpaid, shared by the panel and the invoice. */
 function paymentStatusFor(payable: number, paid: number) {
   if (payable <= 0) return paid > 0 ? "Advance Paid" : "Unpaid";
+  if (paid > payable + 0.0005) return "Advance Paid";
   if (paid >= payable - 0.0005) return "Paid";
   return paid > 0 ? "Partially Paid" : "Unpaid";
 }
@@ -124,6 +127,7 @@ function tableMoney(value: number) {
 /** Table status chips keep the billing screen's green / amber / rose tones. */
 const PAY_STATUS_CHIP: Record<string, string> = {
   Paid: "bg-emerald-100 text-emerald-700",
+  "Advance Paid": "bg-sky-100 text-sky-700",
   "Partially Paid": "bg-amber-100 text-amber-700",
   "Not Paid": "bg-rose-100 text-rose-700",
 };
@@ -174,6 +178,7 @@ export default function AdminClientDetailPage({
     billingCycleDay: "",
     billingTypeText: "",
     baseFee: "0",
+    feeTiming: "after_work" as "before_work" | "after_work",
     paymentTerms: "10_days_after_approval",
     paymentTermsRows: [{ amount: "", unit: "days" }] as CustomCycleRow[],
     extraWorkAllowed: true,
@@ -192,9 +197,10 @@ export default function AdminClientDetailPage({
   const [workMonth, setWorkMonth] = useState("");
   // Payments table filters: All / Paid / Not Paid / Partially Paid, sort and
   // invoice search, mirroring the billing screen.
-  const [payFilter, setPayFilter] = useState<"All" | "Paid" | "Not Paid" | "Partially Paid">("All");
+  const [payFilter, setPayFilter] = useState<"All" | "Paid" | "Advance Paid" | "Not Paid" | "Partially Paid">("All");
   const [paySort, setPaySort] = useState("date_desc");
   const [paySearch, setPaySearch] = useState("");
+  const [expandedPayMonth, setExpandedPayMonth] = useState<string | null>(null);
   // Work Details and Invoice Preview stay collapsed until their card is clicked.
   const [openRecordPanel, setOpenRecordPanel] = useState<"work" | null>(null);
   const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
@@ -442,6 +448,7 @@ export default function AdminClientDetailPage({
           ? client.billingType
           : "",
       baseFee: String(client.baseFee ?? "0"),
+      feeTiming: client.feeTiming === "before_work" ? "before_work" : "after_work",
       paymentTerms: terms.select,
       paymentTermsRows: terms.rows.length ? terms.rows : [{ amount: "", unit: "days" }],
       extraWorkAllowed: client.extraWorkAllowed !== false,
@@ -488,6 +495,7 @@ export default function AdminClientDetailPage({
             return Math.min(28, Math.max(1, Math.floor(day)));
           })(),
           baseFee: feeNumber,
+          feeTiming: profileDraft.feeTiming,
           paymentTerms: resolvePaymentTerms(
             profileDraft.paymentTerms,
             profileDraft.paymentTermsRows,
@@ -543,6 +551,91 @@ export default function AdminClientDetailPage({
     setNotificationError(null);
     setNotificationSent(false);
     setShowNotificationForm(true);
+  }
+
+  async function sendWhatsAppInvoice(inv: any) {
+    if (!inv) return;
+    const digits = String(client?.phone || "").replace(/\D/g, "");
+    if (!digits) {
+      setInvoiceError("Client phone number is not set. Add it in Client details first.");
+      return;
+    }
+    setInvoiceError(null);
+    const total = Number(inv.total || 0);
+    const paid = Number(inv.amountPaid || 0);
+    const due = Number(inv.balanceDue || 0);
+    const adv = Number(inv.advanceBalance || 0);
+    const timing =
+      client?.feeTiming === "before_work" ? "Pay Before Work" : "Pay After Work";
+    const summary = [
+      `Hello ${client?.name || ""},`,
+      `Invoice: ${inv.invoiceNo} (${inv.periodStart} – ${inv.periodEnd})`,
+      `Payment Timing: ${timing}`,
+      `Total: ${formatMoney(total)}`,
+      `Paid: ${formatMoney(paid)}`,
+      adv > 0 ? `Advance: ${formatMoney(adv)}` : `Balance Due: ${formatMoney(due)}`,
+      "Please find the attached invoice PDF and settle as per your payment terms.",
+    ].join("\n");
+    await shareOrDownloadInvoicePdf(
+      {
+        ...inv,
+        clientName: inv.clientName || client?.name || "Client",
+        clientAddress: inv.clientAddress ?? client?.address ?? null,
+        primaryService: inv.primaryService ?? client?.primaryService ?? null,
+        feeTiming: inv.feeTiming ?? client?.feeTiming ?? "after_work",
+      },
+      digits,
+      summary
+    );
+  }
+
+  async function sendManualInvoiceNotification(inv: any) {
+    if (!inv) return;
+    if (!confirm(`Send manual notification for ${inv.invoiceNo}?`)) return;
+    setInvoiceBusy(inv.id);
+    setInvoiceError(null);
+    try {
+      const total = Number(inv.total || 0);
+      const paid = Number(inv.amountPaid || 0);
+      const due = Number(inv.balanceDue || 0);
+      const adv = Number(inv.advanceBalance || 0);
+      const summary =
+        adv > 0
+          ? `Total ${formatMoney(total)} · Paid ${formatMoney(paid)} · Advance ${formatMoney(adv)}.`
+          : `Total ${formatMoney(total)} · Paid ${formatMoney(paid)} · Balance Due ${formatMoney(due)}.`;
+      const body = `Invoice ${inv.invoiceNo} (${inv.periodStart} – ${inv.periodEnd}): ${summary} Please review and settle as per your payment terms.`;
+
+      const messageRes = await fetch("/api/client-messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clientIds: [id], body: body.slice(0, 500) }),
+      });
+      const messageData = await messageRes.json().catch(() => ({}));
+      if (!messageRes.ok) throw new Error(messageData.error || "Could not notify client.");
+
+      const recordRes = await fetch("/api/client-records", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          clientId: id,
+          type: "notification",
+          title: `Manual notification sent (${inv.invoiceNo})`,
+          amount: Number(due.toFixed(3)),
+          status: "completed",
+          description: body.slice(0, 2000),
+        }),
+      });
+      if (!recordRes.ok) {
+        const d = await recordRes.json().catch(() => ({}));
+        throw new Error(d.error || "Notification sent, but the record could not be saved.");
+      }
+      setNotificationSent(true);
+      await load();
+    } catch (err: any) {
+      setInvoiceError(err.message || "Could not send manual notification.");
+    } finally {
+      setInvoiceBusy(null);
+    }
   }
 
   async function sendNotification(e: React.FormEvent) {
@@ -758,18 +851,45 @@ export default function AdminClientDetailPage({
     }
   }
 
-  async function deleteRecord(recordId: string) {
-    if (!confirm("Delete this record?")) return;
+  async function deleteSinglePayment(paymentId: string) {
+    if (!confirm("Delete this payment?")) return;
     setRecordError(null);
-    setBusyRecordId(recordId);
+    setBusyRecordId(paymentId);
     try {
-      const res = await fetch(`/api/client-records/${recordId}`, { method: "DELETE" });
+      const res = await fetch(`/api/client-records/${paymentId}`, { method: "DELETE" });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Failed to delete record");
-      setRecords((prev) => prev.filter((r) => r.id !== recordId));
+      if (!res.ok) throw new Error(data.error || "Failed to delete payment");
+      setRecords((prev) => prev.filter((r) => r.id !== paymentId));
     } catch (err: any) {
-      setRecordError(err.message || "Failed to delete record");
+      setRecordError(err.message || "Failed to delete payment");
     } finally {
+      setBusyRecordId(null);
+    }
+  }
+
+  async function deleteMonthPayments(billMonth: string, payments: any[]) {
+    if (payments.length === 0) return;
+    const msg =
+      payments.length === 1
+        ? "Delete this payment?"
+        : `Delete all ${payments.length} payments for ${monthLabel(billMonth)}?`;
+    if (!confirm(msg)) return;
+    setRecordError(null);
+    setBusyRecordId(billMonth);
+    const deletedIds = new Set<string>();
+    try {
+      for (const p of payments) {
+        const res = await fetch(`/api/client-records/${p.id}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Failed to delete payment");
+        deletedIds.add(p.id);
+      }
+    } catch (err: any) {
+      setRecordError(err.message || "Failed to delete payment");
+    } finally {
+      if (deletedIds.size > 0) {
+        setRecords((prev) => prev.filter((r) => !deletedIds.has(r.id)));
+      }
       setBusyRecordId(null);
     }
   }
@@ -879,6 +999,7 @@ export default function AdminClientDetailPage({
   const payableTotal = grandTotal + baseFeeValue;
   const amountPaid = paidTotal;
   const balanceDue = Math.max(0, payableTotal - amountPaid);
+  const advanceTotal = Math.max(0, amountPaid - payableTotal);
   const paymentStatus = paymentStatusFor(payableTotal, amountPaid);
 
   const activeInvoice =
@@ -917,19 +1038,40 @@ export default function AdminClientDetailPage({
 
   // Payments table: one row per bill month so the invoice number, total and
   // status line up with the document instead of repeating a row per payment.
+  const paymentAllocations = allocatePaymentsAcrossMonths(
+    workMonths.map((month) => {
+      const invoice = monthInvoices.find((inv) => inv.billMonth === month) ?? null;
+      const monthWork = workRecords.filter(
+        (r) => billMonthFor(r.recordDate || r.createdAt, client?.billingCycleDay) === month
+      );
+      const monthPayments = paymentRecords.filter(
+        (p) =>
+          isReceivedPayment(p.status) &&
+          billMonthFor(p.recordDate || p.createdAt, client?.billingCycleDay) === month
+      );
+      const total =
+        invoice && invoice.status !== "open"
+          ? Number(invoice.total || 0)
+          : sumWorkRows(monthWork).total + baseFeeValue;
+      const directPaid = monthPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      return { billMonth: month, total, directPaid };
+    })
+  );
+
   const paymentTableRows = workMonths.map((month) => {
     const invoice = monthInvoices.find((inv) => inv.billMonth === month) ?? null;
-    const monthWork = workRecords.filter(
-      (r) => billMonthFor(r.recordDate || r.createdAt, client?.billingCycleDay) === month
-    );
     const monthPayments = paymentRecords.filter(
       (p) =>
         isReceivedPayment(p.status) &&
         billMonthFor(p.recordDate || p.createdAt, client?.billingCycleDay) === month
     );
-    const total = sumWorkRows(monthWork).total + baseFeeValue;
-    const paid = monthPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const rawStatus = paymentStatusFor(total, paid);
+    const alloc = paymentAllocations.get(month);
+    const total = alloc?.total ?? 0;
+    const paid = alloc?.effectivePaid ?? 0;
+    const carryIn = alloc?.carryIn ?? 0;
+    const advanceOut = alloc?.advanceOut ?? 0;
+    const rowBalanceDue = alloc?.balanceDue ?? 0;
+    const rawStatus = alloc?.status ?? "Unpaid";
     const paymentDays = monthPayments
       .map((p) => (p.recordDate || p.createdAt || "").slice(0, 10))
       .filter(Boolean)
@@ -938,15 +1080,13 @@ export default function AdminClientDetailPage({
       invoiceId: (invoice?.id as string | undefined) ?? null,
       invoiceNo: (invoice?.invoiceNo as string | undefined) ?? null,
       billMonth: month,
-      date: paymentDays[paymentDays.length - 1] || "—",
+      date: paymentDays[paymentDays.length - 1] || (carryIn > 0 ? "Advance" : "—"),
       total,
       paid,
-      status:
-        rawStatus === "Paid" || rawStatus === "Advance Paid"
-          ? "Paid"
-          : rawStatus === "Partially Paid"
-            ? "Partially Paid"
-            : "Not Paid",
+      carryIn,
+      advanceOut,
+      balanceDue: rowBalanceDue,
+      status: rawStatus === "Unpaid" ? "Not Paid" : rawStatus,
       payments: monthPayments as any[],
     };
   });
@@ -1430,6 +1570,31 @@ export default function AdminClientDetailPage({
                     onChange={(e) => setProfileDraft((p) => ({ ...p, baseFee: e.target.value }))}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-blue-500"
                   />
+                  <div className="mt-2 flex flex-wrap items-center gap-4">
+                    {(
+                      [
+                        { value: "before_work", label: "Pay Before Work" },
+                        { value: "after_work", label: "Pay After Work" },
+                      ] as const
+                    ).map((opt) => (
+                      <label
+                        key={opt.value}
+                        className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700"
+                      >
+                        <input
+                          type="radio"
+                          name="feeTiming"
+                          value={opt.value}
+                          checked={profileDraft.feeTiming === opt.value}
+                          onChange={() =>
+                            setProfileDraft((p) => ({ ...p, feeTiming: opt.value }))
+                          }
+                          className="h-3.5 w-3.5 accent-blue-600"
+                        />
+                        {opt.label}
+                      </label>
+                    ))}
+                  </div>
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-700">Payment Terms</label>
@@ -1597,7 +1762,12 @@ export default function AdminClientDetailPage({
               </div>
               <div>
                 <div className="text-[11px] text-slate-500">{baseFeeLabel}</div>
-                <div className="text-xs text-slate-800">{Number(client?.baseFee || 0).toFixed(3)} KWD</div>
+                <div className="text-xs text-slate-800">
+                  {Number(client?.baseFee || 0).toFixed(3)} KWD{" "}
+                  <span className="text-[11px] text-slate-500">
+                    ({client?.feeTiming === "before_work" ? "Pay Before Work" : "Pay After Work"})
+                  </span>
+                </div>
               </div>
               <div>
                 <div className="text-[11px] text-slate-500">Payment Terms</div>
@@ -1956,9 +2126,11 @@ export default function AdminClientDetailPage({
                   className={`flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                     paymentStatus === "Paid"
                       ? "bg-emerald-100 text-emerald-700"
-                      : paymentStatus === "Unpaid"
-                        ? "bg-slate-100 text-slate-600"
-                        : "bg-amber-100 text-amber-700"
+                      : paymentStatus === "Advance Paid"
+                        ? "bg-sky-100 text-sky-700"
+                        : paymentStatus === "Unpaid"
+                          ? "bg-slate-100 text-slate-600"
+                          : "bg-amber-100 text-amber-700"
                   }`}
                 >
                   {paymentStatus}
@@ -1969,7 +2141,12 @@ export default function AdminClientDetailPage({
                 {[
                   { label: "Billing Type", value: billingLabel },
                   { label: "Billing Cycle", value: billingCycleLabel(client?.billingCycleDay) },
-                  { label: baseFeeLabel, value: `${Number(client?.baseFee || 0).toFixed(3)} KWD` },
+                  {
+                    label: baseFeeLabel,
+                    value: `${Number(client?.baseFee || 0).toFixed(3)} KWD (${
+                      client?.feeTiming === "before_work" ? "Before work" : "After work"
+                    })`,
+                  },
                   { label: "Payment Terms", value: formatPaymentTerms(client?.paymentTerms) },
                   {
                     label: "Extra Work Charges",
@@ -2002,9 +2179,15 @@ export default function AdminClientDetailPage({
                 </div>
                 <div className="rounded-lg bg-slate-50 px-2 py-1.5">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-                    Balance
+                    {advanceTotal > 0.0005 ? "Advance" : "Balance"}
                   </div>
-                  <div className="text-xs font-bold text-amber-700">{formatMoney(balanceDue)}</div>
+                  <div
+                    className={`text-xs font-bold ${
+                      advanceTotal > 0.0005 ? "text-sky-700" : "text-amber-700"
+                    }`}
+                  >
+                    {formatMoney(advanceTotal > 0.0005 ? advanceTotal : balanceDue)}
+                  </div>
                 </div>
               </div>
               <div className="mt-2 text-[11px] font-semibold text-blue-700">
@@ -2080,6 +2263,14 @@ export default function AdminClientDetailPage({
 
               <div className="wd-split p-4">
                 <div className="min-w-0">
+                  {client?.feeTiming === "before_work" &&
+                    baseFeeValue > 0 &&
+                    panelPaidTotal < baseFeeValue - 0.0005 && (
+                      <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                        <span className="font-semibold">Pay Before Work:</span> Base service fee (
+                        {formatMoney(baseFeeValue)}) is unpaid for this billing period.
+                      </div>
+                    )}
                   <div className="overflow-x-auto rounded-lg border border-slate-200">
                   <table className="w-full min-w-[560px] text-[11px]">
                     <thead className="bg-slate-50 text-[10px] uppercase tracking-wide text-slate-500">
@@ -2502,6 +2693,26 @@ export default function AdminClientDetailPage({
 
                   <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
                     {activeInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => void sendWhatsAppInvoice(activeInvoice)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                      >
+                        Send PDF on WhatsApp
+                      </button>
+                    )}
+                    {activeInvoice && (
+                      <button
+                        type="button"
+                        disabled={invoiceBusy === activeInvoice.id}
+                        onClick={() => sendManualInvoiceNotification(activeInvoice)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                      >
+                        <BellRing className="h-3.5 w-3.5" />
+                        {invoiceBusy === activeInvoice.id ? "Sending…" : "Manual Notification"}
+                      </button>
+                    )}
+                    {activeInvoice && (
                       <Link
                         href={`/admin/billing/invoices/${activeInvoice.id}`}
                         className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
@@ -2635,7 +2846,7 @@ export default function AdminClientDetailPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {(["All", "Paid", "Not Paid", "Partially Paid"] as const).map((s) => (
+              {(["All", "Paid", "Advance Paid", "Not Paid", "Partially Paid"] as const).map((s) => (
                 <button
                   key={s}
                   type="button"
@@ -2699,56 +2910,166 @@ export default function AdminClientDetailPage({
                       </td>
                     </tr>
                   ) : (
-                    visiblePaymentRows.map((r) => (
-                      <tr key={r.billMonth} className="hover:bg-slate-50">
-                        <td className="px-2 py-2.5 font-mono text-[11px]">
-                          {r.invoiceNo ? (
-                            <Link
-                              href={`/admin/billing/invoices/${r.invoiceId}`}
-                              title="Open invoice document"
-                              className="text-blue-700 hover:underline"
-                            >
-                              {r.invoiceNo}
-                            </Link>
-                          ) : (
-                            <span className="text-slate-400">—</span>
+                    visiblePaymentRows.map((r) => {
+                      const isExpanded = expandedPayMonth === r.billMonth;
+                      return (
+                        <Fragment key={r.billMonth}>
+                          <tr className="hover:bg-slate-50">
+                            <td className="px-2 py-2.5 font-mono text-[11px]">
+                              {r.invoiceNo ? (
+                                <Link
+                                  href={`/admin/billing/invoices/${r.invoiceId}`}
+                                  title="Open invoice document"
+                                  className="text-blue-700 hover:underline"
+                                >
+                                  {r.invoiceNo}
+                                </Link>
+                              ) : (
+                                <span className="text-slate-400">—</span>
+                              )}
+                              <div className="text-[10px] font-sans text-slate-400">
+                                {monthLabel(r.billMonth)}
+                              </div>
+                            </td>
+                            <td className="px-2 py-2.5 whitespace-nowrap text-slate-600">{r.date}</td>
+                            <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
+                              {tableMoney(r.total)}
+                            </td>
+                            <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
+                              {tableMoney(r.paid)}
+                              {r.carryIn > 0 && (
+                                <div className="text-[10px] font-normal text-sky-700">
+                                  incl. {tableMoney(r.carryIn)} adv
+                                </div>
+                              )}
+                              {r.advanceOut > 0 && (
+                                <div className="text-[10px] font-normal text-sky-700">
+                                  +{tableMoney(r.advanceOut)} adv
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-2 py-2.5">
+                              <span className={`dc-chip ${PAY_STATUS_CHIP[r.status]}`}>{r.status}</span>
+                            </td>
+                            <td className="px-2 py-2.5 text-right">
+                              {r.payments.length === 0 ? (
+                                <span className="text-[11px] text-slate-400">—</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedPayMonth((cur) =>
+                                      cur === r.billMonth ? null : r.billMonth
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                >
+                                  <span>
+                                    {r.payments.length}{" "}
+                                    {r.payments.length === 1 ? "payment" : "payments"}
+                                  </span>
+                                  <ChevronDown
+                                    className={`h-3.5 w-3.5 transition-transform ${
+                                      isExpanded ? "rotate-180" : ""
+                                    }`}
+                                  />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                          {isExpanded && r.payments.length > 0 && (
+                            <tr className="bg-slate-50/70">
+                              <td colSpan={6} className="px-3 py-2.5">
+                                <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                                  <span className="font-semibold text-slate-700">
+                                    Payment installments ({r.payments.length})
+                                  </span>
+                                  {r.payments.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => deleteMonthPayments(r.billMonth, r.payments)}
+                                      disabled={busyRecordId === r.billMonth}
+                                      className="font-medium text-red-600 hover:underline disabled:opacity-50"
+                                    >
+                                      Delete all
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="divide-y divide-slate-200/80 rounded-md border border-slate-200 bg-white">
+                                  {r.payments.map((p) => {
+                                    const payDate =
+                                      (p.recordDate || p.createdAt || "").slice(0, 10) || "—";
+                                    return (
+                                      <div
+                                        key={p.id}
+                                        className="flex items-center justify-between gap-3 px-2.5 py-1.5 text-xs"
+                                      >
+                                        <div className="flex min-w-0 items-center gap-3">
+                                          <span className="whitespace-nowrap font-mono text-[11px] text-slate-500">
+                                            {payDate}
+                                          </span>
+                                          <span className="truncate text-slate-700">
+                                            {p.description || p.title || "Payment"}
+                                          </span>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-2.5">
+                                          <span className="font-semibold text-slate-900">
+                                            {tableMoney(Number(p.amount || 0))}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => deleteSinglePayment(p.id)}
+                                            disabled={busyRecordId === p.id}
+                                            title="Delete this payment"
+                                            className="rounded border border-red-200 p-1 text-red-600 hover:bg-red-50 disabled:opacity-50"
+                                          >
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 text-[11px]">
+                                    <span className="font-medium text-slate-500">
+                                      Invoice Total:{" "}
+                                      <span className="font-semibold text-slate-800">
+                                        {tableMoney(r.total)}
+                                      </span>
+                                    </span>
+                                    <span className="font-medium text-slate-500">
+                                      Total Paid:{" "}
+                                      <span className="font-semibold text-slate-900">
+                                        {tableMoney(r.paid)}
+                                      </span>
+                                      {r.carryIn > 0 && (
+                                        <span className="ml-1 text-sky-700">
+                                          (incl. {tableMoney(r.carryIn)} prev. adv)
+                                        </span>
+                                      )}
+                                    </span>
+                                    {r.advanceOut > 0 ? (
+                                      <span className="font-medium text-sky-700">
+                                        Advance (next month):{" "}
+                                        <span className="font-semibold">
+                                          {tableMoney(r.advanceOut)}
+                                        </span>
+                                      </span>
+                                    ) : r.balanceDue > 0 ? (
+                                      <span className="font-medium text-amber-700">
+                                        Balance Due:{" "}
+                                        <span className="font-semibold">
+                                          {tableMoney(r.balanceDue)}
+                                        </span>
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
                           )}
-                          <div className="text-[10px] font-sans text-slate-400">
-                            {monthLabel(r.billMonth)}
-                          </div>
-                        </td>
-                        <td className="px-2 py-2.5 whitespace-nowrap text-slate-600">{r.date}</td>
-                        <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
-                          {tableMoney(r.total)}
-                        </td>
-                        <td className="px-2 py-2.5 text-right font-semibold text-slate-900">
-                          {tableMoney(r.paid)}
-                        </td>
-                        <td className="px-2 py-2.5">
-                          <span className={`dc-chip ${PAY_STATUS_CHIP[r.status]}`}>{r.status}</span>
-                        </td>
-                        <td className="px-2 py-2.5 text-right">
-                          {r.payments.length === 0 ? (
-                            <span className="text-[11px] text-slate-400">—</span>
-                          ) : (
-                            r.payments.map((p) => (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onClick={() => deleteRecord(p.id)}
-                                disabled={busyRecordId === p.id}
-                                title={`Delete payment ${formatMoney(Number(p.amount || 0))} · ${
-                                  p.recordDate || "no date"
-                                }`}
-                                className="ml-1 rounded border border-red-200 p-1.5 text-red-600 hover:bg-red-50 disabled:opacity-50"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            ))
-                          )}
-                        </td>
-                      </tr>
-                    ))
+                        </Fragment>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

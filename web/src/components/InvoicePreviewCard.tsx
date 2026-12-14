@@ -21,6 +21,7 @@ export type InvoicePreviewData = {
   clientAddress?: string | null;
   // Preset key or typed text; labels the base fee line on the invoice.
   primaryService?: string | null;
+  feeTiming?: string | null;
   billMonth: string;
   periodStart: string;
   periodEnd: string;
@@ -34,6 +35,8 @@ export type InvoicePreviewData = {
   dueDate?: string | null;
   amountPaid?: string | number | null;
   balanceDue?: string | number | null;
+  advanceApplied?: string | number | null;
+  advanceBalance?: string | number | null;
   paymentStatus?: string | null;
   payments?: Array<{ amount: string | number; date?: string | null }> | null;
   lines?: InvoiceLine[] | null;
@@ -78,6 +81,8 @@ export default function InvoicePreviewCard({
   const total = Number(invoice.total || 0);
   const amountPaid = invoice.amountPaid == null ? null : Number(invoice.amountPaid);
   const balanceDue = Number(invoice.balanceDue || 0);
+  const advanceApplied = Number(invoice.advanceApplied || 0);
+  const advanceBalance = Number(invoice.advanceBalance || 0);
   const payments = invoice.payments ?? [];
   const invoiceNo = displayInvoiceNo(invoice.invoiceNo);
   const statusTone =
@@ -232,9 +237,17 @@ export default function InvoicePreviewCard({
 
         {/* Payment communication + totals */}
         <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
-          <div className="text-[11px] text-[#344054]">
-            Payment Communication:{" "}
-            <span className="font-mono font-semibold text-[#101828]">{invoiceNo}</span>
+          <div className="space-y-1 text-[11px] text-[#344054]">
+            <div>
+              Payment Communication:{" "}
+              <span className="font-mono font-semibold text-[#101828]">{invoiceNo}</span>
+            </div>
+            <div>
+              Payment Timing:{" "}
+              <span className="font-semibold text-[#101828]">
+                {invoice.feeTiming === "before_work" ? "Pay Before Work" : "Pay After Work"}
+              </span>
+            </div>
           </div>
 
           <div className="w-full max-w-[300px]">
@@ -253,7 +266,10 @@ export default function InvoicePreviewCard({
               </div>
               {baseFee > 0 && (
                 <div className="flex justify-between">
-                  <span>{primaryServiceLabel(invoice.primaryService) || "Monthly base fee"}</span>
+                  <span>
+                    {primaryServiceLabel(invoice.primaryService) || "Monthly base fee"} (
+                    {invoice.feeTiming === "before_work" ? "Before Work" : "After Work"})
+                  </span>
                   <span className="font-mono">{money(baseFee)}</span>
                 </div>
               )}
@@ -282,12 +298,30 @@ export default function InvoicePreviewCard({
               </div>
             ))}
 
+            {advanceApplied > 0 && (
+              <div className="flex items-center justify-between border-b border-[#E4E7EC] px-3 py-1.5 text-[11px]">
+                <span className="text-sky-700 italic">Advance carried forward</span>
+                <span className="font-mono text-sky-700">
+                  {money(advanceApplied)} <span className="text-[9px]">{CURRENCY}</span>
+                </span>
+              </div>
+            )}
+
             <div className="flex items-center justify-between border-t-2 border-[#101828] px-3 py-2 text-[11px] font-bold">
               <span>Amount Due</span>
               <span className="font-mono">
                 {money(balanceDue)} <span className="text-[9px]">{CURRENCY}</span>
               </span>
             </div>
+
+            {advanceBalance > 0 && (
+              <div className="flex items-center justify-between border-t border-[#E4E7EC] bg-sky-50 px-3 py-1.5 text-[11px] font-semibold text-sky-800">
+                <span>Advance Balance</span>
+                <span className="font-mono">
+                  {money(advanceBalance)} <span className="text-[9px]">{CURRENCY}</span>
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

@@ -4,6 +4,7 @@ import { workInvoices, clientMessages, clientRecords, clients } from "@/db/schem
 import { billMonthFor } from "@/lib/billing-cycle";
 import { isReceivedPayment } from "@/lib/client-records";
 import { computeDueDate } from "@/lib/payment-due";
+import { allocatePaymentsAcrossMonths } from "@/lib/payment-allocation";
 import { writeAudit } from "@/lib/audit";
 import { BadRequestError, NotFoundError } from "@/lib/http-errors";
 
@@ -210,41 +211,103 @@ export async function ensureInvoice(clientId: string, billMonth?: string) {
   );
 }
 
-/** Payments received for this bill month, so the invoice shows what is still due. */
+/** Payments received for this bill month (including advance carried forward). */
 async function paymentPosition(
+  client: ClientForInvoice | null | undefined,
   clientId: string,
   billMonth: string,
-  cycleDay: number | null | undefined,
   total: number
 ) {
-  const rows = await db.query.clientRecords.findMany({
-    where: and(eq(clientRecords.clientId, clientId), eq(clientRecords.type, "payment")),
-    columns: { amount: true, status: true, recordDate: true, createdAt: true },
-  });
-  const payments = rows
-    .filter(
-      (p) =>
-        isReceivedPayment(p.status) &&
-        billMonthFor(p.recordDate || p.createdAt, cycleDay) === billMonth
-    )
+  const cycleDay = client?.billingCycleDay;
+  const [allRecords, allInvoices] = await Promise.all([
+    db.query.clientRecords.findMany({
+      where: and(eq(clientRecords.clientId, clientId)),
+      columns: {
+        id: true,
+        type: true,
+        title: true,
+        workCategory: true,
+        quantity: true,
+        rate: true,
+        discountPercent: true,
+        overallDiscountPercent: true,
+        overallDiscountAmount: true,
+        taxPercent: true,
+        amount: true,
+        status: true,
+        recordDate: true,
+        createdAt: true,
+      },
+    }),
+    db.query.workInvoices.findMany({
+      where: eq(workInvoices.clientId, clientId),
+      columns: { billMonth: true, status: true, total: true },
+    }),
+  ]);
+
+  const serviceRows = allRecords.filter(
+    (r) => r.type === "service" && r.status !== "cancelled"
+  ) as WorkRow[];
+  const paymentRows = allRecords.filter(
+    (r) => r.type === "payment" && isReceivedPayment(r.status)
+  );
+
+  const payments = paymentRows
+    .filter((p) => billMonthFor(p.recordDate || p.createdAt, cycleDay) === billMonth)
     .map((p) => ({
       amount: num(p.amount),
       date: dayKey(p.recordDate || p.createdAt),
     }))
     .sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
-  const amountPaid = round3(payments.reduce((sum, p) => sum + p.amount, 0));
-  const balanceDue = Math.max(0, round3(total - amountPaid));
-  const paymentStatus =
-    total <= 0
-      ? amountPaid > 0
-        ? "Advance Paid"
-        : "Unpaid"
-      : amountPaid >= total - 0.0005
-        ? "Paid"
-        : amountPaid > 0
-          ? "Partially Paid"
-          : "Unpaid";
-  return { amountPaid, balanceDue, paymentStatus, payments };
+
+  const monthsSet = new Set<string>([billMonth]);
+  for (const r of serviceRows) {
+    const m = billMonthFor(r.recordDate || dayKey(r.createdAt), cycleDay);
+    if (m && m <= billMonth) monthsSet.add(m);
+  }
+  for (const inv of allInvoices) {
+    if (inv.billMonth <= billMonth) monthsSet.add(inv.billMonth);
+  }
+  for (const p of paymentRows) {
+    const m = billMonthFor(p.recordDate || p.createdAt, cycleDay);
+    if (m && m <= billMonth) monthsSet.add(m);
+  }
+
+  const invoiceByMonth = new Map(allInvoices.map((inv) => [inv.billMonth, inv]));
+  const monthInputs = Array.from(monthsSet).map((m) => {
+    const directPaid = round3(
+      paymentRows
+        .filter((p) => billMonthFor(p.recordDate || p.createdAt, cycleDay) === m)
+        .reduce((sum, p) => sum + num(p.amount), 0)
+    );
+    if (m === billMonth) {
+      return { billMonth: m, total, directPaid };
+    }
+    const inv = invoiceByMonth.get(m);
+    const monthTotal =
+      inv && inv.status !== "open"
+        ? num(inv.total)
+        : client
+          ? totalsFor(client, serviceRows, m).total
+          : 0;
+    return { billMonth: m, total: monthTotal, directPaid };
+  });
+
+  const allocated = allocatePaymentsAcrossMonths(monthInputs).get(billMonth);
+  const amountPaid = allocated?.effectivePaid ?? round3(payments.reduce((sum, p) => sum + p.amount, 0));
+  const balanceDue = allocated?.balanceDue ?? Math.max(0, round3(total - amountPaid));
+  const advanceApplied = allocated?.carryIn ?? 0;
+  const advanceBalance = allocated?.advanceOut ?? 0;
+  const paymentStatus = allocated?.status ?? "Unpaid";
+
+  return {
+    amountPaid,
+    balanceDue,
+    advanceApplied,
+    advanceBalance,
+    paymentStatus,
+    payments,
+  };
 }
 
 /** Stored totals for closed/sent invoices, fresh totals for the open draft. */
@@ -254,28 +317,32 @@ export async function invoiceView(row: typeof workInvoices.$inferSelect) {
     columns: {
       id: true,
       name: true,
+      phone: true,
       address: true,
       billingCycleDay: true,
       billingType: true,
       baseFee: true,
       paymentTerms: true,
       primaryService: true,
+      feeTiming: true,
     },
   });
   // The printable page reads this view directly, so identity travels with it.
   const identity = {
     clientName: client?.name ?? "Unknown client",
+    clientPhone: client?.phone ?? null,
     clientAddress: client?.address ?? null,
     // Labels the base fee line on the invoice (e.g. "Primary Service").
     primaryService: client?.primaryService ?? null,
+    feeTiming: (client as any)?.feeTiming ?? "after_work",
   };
   const totals =
     row.status === "open" && client ? totalsFor(client, await workRows(row.clientId), row.billMonth) : null;
   const total = totals ? totals.total : num(row.total);
   const position = await paymentPosition(
+    client,
     row.clientId,
     row.billMonth,
-    client?.billingCycleDay,
     total
   );
   // Statement dates: issued when the invoice row was created, due from the
@@ -285,7 +352,10 @@ export async function invoiceView(row: typeof workInvoices.$inferSelect) {
     ? totals.lines[totals.lines.length - 1]?.recordDate ?? null
     : row.periodEnd;
   const dueDate =
-    dayKey(computeDueDate(lastWorkDate, row.createdAt, client?.paymentTerms)) ?? invoiceDate;
+    (client as any)?.feeTiming === "before_work"
+      ? dayKey(computeDueDate(row.periodStart, row.periodStart, client?.paymentTerms)) ??
+        row.periodStart
+      : dayKey(computeDueDate(lastWorkDate, row.createdAt, client?.paymentTerms)) ?? invoiceDate;
   const dates = { invoiceDate, dueDate };
   if (!totals || !client) return { ...row, ...identity, ...position, ...dates };
   return {

@@ -36,6 +36,14 @@ export const PAYMENT_TERMS = [
   "custom",
 ] as const;
 
+export const FEE_TIMINGS = ["before_work", "after_work"] as const;
+export type FeeTiming = (typeof FEE_TIMINGS)[number];
+
+export const FEE_TIMING_LABELS: Record<FeeTiming, string> = {
+  before_work: "Pay Before Work",
+  after_work: "Pay After Work",
+};
+
 export const BUSINESS_TYPE_LABELS: Record<string, string> = {
   company: "Company",
   individual: "Individual",
