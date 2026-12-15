@@ -222,6 +222,20 @@ export function buildInvoicePdfBlob(invoice: InvoicePreviewData): Blob {
 }
 
 /**
+ * Only phones should get the OS share sheet: on Windows/macOS Chrome it pops
+ * the generic "Share" dialog instead of opening the client's WhatsApp chat,
+ * which looks like a broken link to the operator.
+ */
+function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const uaData = (
+    navigator as Navigator & { userAgentData?: { mobile?: boolean } }
+  ).userAgentData;
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
+  return uaData?.mobile === true;
+}
+
+/**
  * Generates the invoice PDF, triggers native share on mobile (or downloads the
  * .pdf and opens WhatsApp Web/Desktop with the pre-filled summary on desktop).
  */
@@ -235,7 +249,9 @@ export async function shareOrDownloadInvoicePdf(
   const file = new File([blob], fileName, { type: "application/pdf" });
 
   if (
+    isMobileBrowser() &&
     typeof navigator !== "undefined" &&
+    typeof navigator.share === "function" &&
     typeof navigator.canShare === "function" &&
     navigator.canShare({ files: [file] })
   ) {
@@ -261,5 +277,13 @@ export async function shareOrDownloadInvoicePdf(
   setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
 
   const waUrl = `https://wa.me/${phoneDigits}?text=${encodeURIComponent(summaryText)}`;
-  window.open(waUrl, "_blank", "noopener,noreferrer");
+  // Open from the same click gesture: window.open after an await is blocked by
+  // popup blockers in production browsers.
+  const waLink = document.createElement("a");
+  waLink.href = waUrl;
+  waLink.target = "_blank";
+  waLink.rel = "noopener,noreferrer";
+  document.body.appendChild(waLink);
+  waLink.click();
+  waLink.remove();
 }

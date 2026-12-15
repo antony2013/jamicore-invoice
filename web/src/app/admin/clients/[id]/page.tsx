@@ -1058,6 +1058,13 @@ export default function AdminClientDetailPage({
     })
   );
 
+  // Invoice and panel must show the same overpayment. Prefer the month's
+  // allocation (it includes carry-in); fall back to direct payments for the
+  // "all months" view where there is no single allocation.
+  const panelAdvanceBalance =
+    (panelMonth ? paymentAllocations.get(panelMonth)?.advanceOut ?? 0 : advanceTotal) ||
+    Math.max(0, panelPaidTotal - panelPayableTotal);
+
   const paymentTableRows = workMonths.map((month) => {
     const invoice = monthInvoices.find((inv) => inv.billMonth === month) ?? null;
     const monthPayments = paymentRecords.filter(
@@ -2531,6 +2538,12 @@ export default function AdminClientDetailPage({
                     <span>Balance Due</span>
                     <span>{formatMoney(panelBalanceDue)}</span>
                   </div>
+                  {panelAdvanceBalance > 0.0005 && (
+                    <div className="flex justify-between rounded bg-sky-50 px-1.5 py-1 font-semibold text-sky-800">
+                      <span>Advance Balance</span>
+                      <span>{formatMoney(panelAdvanceBalance)}</span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-slate-500">Payment Status</span>
                     <span
