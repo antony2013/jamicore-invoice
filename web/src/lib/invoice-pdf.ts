@@ -172,9 +172,8 @@ export function buildInvoicePdfBlob(invoice: InvoicePreviewData): Blob {
   drawSummaryRow("Tax", money(invoice.tax));
   const baseFee = Number(invoice.baseFee || 0);
   if (baseFee > 0) {
-    const baseLabel = `${primaryServiceLabel(invoice.primaryService) || "Monthly base fee"} (${
-      invoice.feeTiming === "before_work" ? "Before Work" : "After Work"
-    })`;
+    const serviceName = primaryServiceLabel(invoice.primaryService);
+    const baseLabel = serviceName ? `${serviceName} Fee` : "Monthly base fee";
     drawSummaryRow(baseLabel, money(baseFee));
   }
 
@@ -235,15 +234,37 @@ function isMobileBrowser(): boolean {
   return uaData?.mobile === true;
 }
 
+export type InvoicePdfDownload = {
+  fileName: string;
+  blobUrl: string;
+  waUrl: string;
+};
+
 /**
- * Generates the invoice PDF, triggers native share on mobile (or downloads the
- * .pdf and opens WhatsApp Web/Desktop with the pre-filled summary on desktop).
+ * Builds a blob URL for an explicit <a download> click. Programmatic downloads
+ * get blocked by some production browsers, so the UI owns the actual click.
+ */
+function pdfDownload(blob: Blob, fileName: string, waUrl = ""): InvoicePdfDownload {
+  const blobUrl = URL.createObjectURL(blob);
+  // Keep the blob alive long enough for the operator to save the file.
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 300_000);
+  return { fileName, blobUrl, waUrl };
+}
+
+export function prepareInvoicePdfDownload(invoice: InvoicePreviewData): InvoicePdfDownload {
+  return pdfDownload(buildInvoicePdfBlob(invoice), `${invoice.invoiceNo || "invoice"}.pdf`);
+}
+
+/**
+ * Generates the invoice PDF, triggers native share on mobile (or opens WhatsApp
+ * Web/Desktop with the pre-filled summary on desktop and hands back a blob URL
+ * for an explicit Download PDF click).
  */
 export async function shareOrDownloadInvoicePdf(
   invoice: InvoicePreviewData,
   phoneDigits: string,
   summaryText: string
-) {
+): Promise<InvoicePdfDownload | null> {
   const blob = buildInvoicePdfBlob(invoice);
   const fileName = `${invoice.invoiceNo || "invoice"}.pdf`;
   const file = new File([blob], fileName, { type: "application/pdf" });
@@ -261,20 +282,13 @@ export async function shareOrDownloadInvoicePdf(
         title: invoice.invoiceNo,
         text: summaryText,
       });
-      return;
+      return null;
     } catch {
       // User cancelled or share failed — fall through to download + wa.me
     }
   }
 
-  const blobUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = blobUrl;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+  const download = pdfDownload(blob, fileName);
 
   const waUrl = `https://wa.me/${phoneDigits}?text=${encodeURIComponent(summaryText)}`;
   // Open from the same click gesture: window.open after an await is blocked by
@@ -286,4 +300,5 @@ export async function shareOrDownloadInvoicePdf(
   document.body.appendChild(waLink);
   waLink.click();
   waLink.remove();
+  return { ...download, waUrl };
 }

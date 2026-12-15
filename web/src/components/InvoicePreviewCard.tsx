@@ -85,6 +85,7 @@ export default function InvoicePreviewCard({
   const advanceBalance = Number(invoice.advanceBalance || 0);
   const payments = invoice.payments ?? [];
   const invoiceNo = displayInvoiceNo(invoice.invoiceNo);
+  const serviceFeeLabel = primaryServiceLabel(invoice.primaryService);
   const statusTone =
     invoice.status === "sent"
       ? "bg-emerald-50 text-emerald-700 ring-emerald-200"
@@ -267,8 +268,7 @@ export default function InvoicePreviewCard({
               {baseFee > 0 && (
                 <div className="flex justify-between">
                   <span>
-                    {primaryServiceLabel(invoice.primaryService) || "Monthly base fee"} (
-                    {invoice.feeTiming === "before_work" ? "Before Work" : "After Work"})
+                    {serviceFeeLabel ? `${serviceFeeLabel} Fee` : "Monthly base fee"}
                   </span>
                   <span className="font-mono">{money(baseFee)}</span>
                 </div>

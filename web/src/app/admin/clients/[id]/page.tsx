@@ -205,6 +205,10 @@ export default function AdminClientDetailPage({
   const [openRecordPanel, setOpenRecordPanel] = useState<"work" | null>(null);
   const [invoiceBusy, setInvoiceBusy] = useState<string | null>(null);
   const [invoiceError, setInvoiceError] = useState<string | null>(null);
+  // Desktop PDF share: wa.me cannot attach files, so show which file to attach.
+  const [whatsappPdf, setWhatsappPdf] = useState<
+    Awaited<ReturnType<typeof shareOrDownloadInvoicePdf>>
+  >(null);
   const [recordError, setRecordError] = useState<string | null>(null);
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
   // New work lines are edited inline in the table, exactly like an existing row.
@@ -576,17 +580,16 @@ export default function AdminClientDetailPage({
       adv > 0 ? `Advance: ${formatMoney(adv)}` : `Balance Due: ${formatMoney(due)}`,
       "Please find the attached invoice PDF and settle as per your payment terms.",
     ].join("\n");
-    await shareOrDownloadInvoicePdf(
-      {
-        ...inv,
-        clientName: inv.clientName || client?.name || "Client",
-        clientAddress: inv.clientAddress ?? client?.address ?? null,
-        primaryService: inv.primaryService ?? client?.primaryService ?? null,
-        feeTiming: inv.feeTiming ?? client?.feeTiming ?? "after_work",
-      },
-      digits,
-      summary
-    );
+    const pdfInvoice = {
+      ...inv,
+      clientName: inv.clientName || client?.name || "Client",
+      clientAddress: inv.clientAddress ?? client?.address ?? null,
+      primaryService: inv.primaryService ?? client?.primaryService ?? null,
+      feeTiming: inv.feeTiming ?? client?.feeTiming ?? "after_work",
+    };
+    const pdf = await shareOrDownloadInvoicePdf(pdfInvoice, digits, summary);
+    // null means the phone's native share sheet handled the PDF itself.
+    setWhatsappPdf(pdf);
   }
 
   async function sendManualInvoiceNotification(inv: any) {
@@ -1117,7 +1120,8 @@ export default function AdminClientDetailPage({
   // so show it as-is instead of falling back to "Monthly".
   const billingLabel = billingTypeLabel(client?.billingType) || "Monthly";
   // The base fee line is named after the client's primary service.
-  const baseFeeLabel = primaryServiceLabel(client?.primaryService) || "Base Service Fee";
+  const serviceName = primaryServiceLabel(client?.primaryService);
+  const baseFeeLabel = serviceName ? `${serviceName} Fee` : "Base Service Fee";
 
   const notificationLabels: Record<string, string> = {
     payment_update: "Payment update",
@@ -2764,6 +2768,39 @@ export default function AdminClientDetailPage({
                       </button>
                     )}
                   </div>
+                  {whatsappPdf && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-800">
+                      <span>
+                        PDF ready — download and attach <strong>{whatsappPdf.fileName}</strong> in
+                        the WhatsApp chat to complete the send.
+                      </span>
+                      <a
+                        href={whatsappPdf.blobUrl}
+                        download={whatsappPdf.fileName}
+                        className="rounded border border-sky-300 bg-white px-2 py-1 font-semibold text-sky-700 hover:bg-sky-100"
+                      >
+                        Download PDF
+                      </a>
+                      {whatsappPdf.waUrl && (
+                        <a
+                          href={whatsappPdf.waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded border border-emerald-300 bg-white px-2 py-1 font-semibold text-emerald-700 hover:bg-emerald-50"
+                        >
+                          Open WhatsApp chat
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setWhatsappPdf(null)}
+                        aria-label="Dismiss PDF reminder"
+                        className="ml-auto rounded p-1 text-sky-500 hover:bg-sky-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
                 </div>
               </div>
