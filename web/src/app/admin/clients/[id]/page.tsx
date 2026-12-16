@@ -2771,7 +2771,7 @@ export default function AdminClientDetailPage({
                   {whatsappPdf && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-800">
                       <span>
-                        PDF ready — download and attach <strong>{whatsappPdf.fileName}</strong> in
+                        PDF downloaded — attach <strong>{whatsappPdf.fileName}</strong> in
                         the WhatsApp chat to complete the send.
                       </span>
                       <a
@@ -2779,7 +2779,7 @@ export default function AdminClientDetailPage({
                         download={whatsappPdf.fileName}
                         className="rounded border border-sky-300 bg-white px-2 py-1 font-semibold text-sky-700 hover:bg-sky-100"
                       >
-                        Download PDF
+                        Download PDF again
                       </a>
                       {whatsappPdf.waUrl && (
                         <a

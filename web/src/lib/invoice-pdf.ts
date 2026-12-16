@@ -231,6 +231,8 @@ function isMobileBrowser(): boolean {
     navigator as Navigator & { userAgentData?: { mobile?: boolean } }
   ).userAgentData;
   if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
+  // iPadOS 13+ reports Macintosh in userAgent with touch points > 1
+  if (navigator.maxTouchPoints > 1 && /Macintosh/i.test(navigator.userAgent)) return true;
   return uaData?.mobile === true;
 }
 
@@ -266,7 +268,11 @@ export async function shareOrDownloadInvoicePdf(
   summaryText: string
 ): Promise<InvoicePdfDownload | null> {
   const blob = buildInvoicePdfBlob(invoice);
-  const fileName = `${invoice.invoiceNo || "invoice"}.pdf`;
+  const safeBase = (displayInvoiceNo(invoice.invoiceNo) || "invoice").replace(
+    /[^a-zA-Z0-9._-]/g,
+    "_"
+  );
+  const fileName = `${safeBase}.pdf`;
   const file = new File([blob], fileName, { type: "application/pdf" });
 
   if (
@@ -279,16 +285,30 @@ export async function shareOrDownloadInvoicePdf(
     try {
       await navigator.share({
         files: [file],
-        title: invoice.invoiceNo,
+        title: displayInvoiceNo(invoice.invoiceNo) || "Invoice",
         text: summaryText,
       });
       return null;
-    } catch {
-      // User cancelled or share failed — fall through to download + wa.me
+    } catch (err) {
+      // If user explicitly cancelled the share sheet, don't open wa.me unexpectedly
+      if (err instanceof Error && err.name === "AbortError") {
+        return null;
+      }
+      // Otherwise fall through to download + wa.me
     }
   }
 
   const download = pdfDownload(blob, fileName);
+
+  // Trigger the PDF download immediately in the same click gesture so the
+  // operator has the file ready to attach in WhatsApp Desktop/Web.
+  const dlLink = document.createElement("a");
+  dlLink.href = download.blobUrl;
+  dlLink.download = fileName;
+  dlLink.style.display = "none";
+  document.body.appendChild(dlLink);
+  dlLink.click();
+  dlLink.remove();
 
   const waUrl = `https://wa.me/${phoneDigits}?text=${encodeURIComponent(summaryText)}`;
   // Open from the same click gesture: window.open after an await is blocked by
