@@ -253,6 +253,20 @@
       "when": 1794700000000,
       "tag": "0035_fee-timing",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1794800000000,
+      "tag": "0036_staff-presence-sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1794900000000,
+      "tag": "0037_staff-payroll",
+      "breakpoints": true
     }
   ]
 }

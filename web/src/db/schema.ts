@@ -149,7 +149,175 @@ export const staff = pgTable("staff", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
-// 3b. Rate-limit counters (Postgres-backed so limits survive restarts and
+// 3a. Visible-time sessions. One open row per staffer; a heartbeat extends
+// last_seen_at, a >5 min gap or an explicit leave closes the session so the
+// stored span never counts idle/background time.
+export const staffPresenceSessions = pgTable(
+  "staff_presence_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (t) => [index("staff_presence_sessions_staff_started_idx").on(t.staffId, t.startedAt)]
+);
+
+// 3b. Salary terms — effective-dated rows so old payslips keep the rate that
+// applied then. Salary for a month = newest term with effective_from <= month.
+export const staffSalaryTerms = pgTable(
+  "staff_salary_terms",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    baseSalary: numeric("base_salary", { precision: 12, scale: 3 }).notNull().default("0"),
+    dailyHours: numeric("daily_hours", { precision: 4, scale: 2 }).notNull().default("9"),
+    offDaysPerWeek: integer("off_days_per_week").notNull().default(1),
+    overtimeMultiplier: numeric("overtime_multiplier", { precision: 4, scale: 2 })
+      .notNull()
+      .default("1"),
+    effectiveFrom: date("effective_from").notNull(),
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => staff.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    unique("staff_salary_terms_staff_effective_uniq").on(t.staffId, t.effectiveFrom),
+    index("staff_salary_terms_staff_idx").on(t.staffId),
+  ]
+);
+
+// 3c. Non-working days. staff_id NULL = company holiday (applies to everyone).
+export const staffOffDays = pgTable(
+  "staff_off_days",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id").references(() => staff.id, { onDelete: "cascade" }),
+    offDate: date("off_date").notNull(),
+    kind: text("kind").notNull().default("off"), // off | holiday
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => staff.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("staff_off_days_staff_date_idx").on(t.staffId, t.offDate)]
+);
+
+// 3d. Leave requests. days is the inclusive calendar span (admins can edit).
+export const staffLeaveRequests = pgTable(
+  "staff_leave_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    leaveType: text("leave_type").notNull().default("annual"), // annual | sick | unpaid | other
+    startDate: date("start_date").notNull(),
+    endDate: date("end_date").notNull(),
+    days: numeric("days", { precision: 5, scale: 1 }).notNull().default("1"),
+    reason: text("reason"),
+    status: text("status").notNull().default("pending"), // pending | approved | rejected | cancelled
+    reviewedBy: uuid("reviewed_by").references(() => staff.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index("staff_leave_requests_staff_start_idx").on(t.staffId, t.startDate),
+    index("staff_leave_requests_status_idx").on(t.status),
+  ]
+);
+
+// 3e. Yearly leave entitlement per staffer (annual/sick paid days).
+export const staffLeaveEntitlements = pgTable(
+  "staff_leave_entitlements",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    year: integer("year").notNull(),
+    annualDays: numeric("annual_days", { precision: 5, scale: 1 }).notNull().default("0"),
+    sickDays: numeric("sick_days", { precision: 5, scale: 1 }).notNull().default("0"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [unique("staff_leave_entitlements_staff_year_uniq").on(t.staffId, t.year)]
+);
+
+// 3f. Manual attendance corrections (missed tracking, present/absent/half day).
+export const staffAttendanceAdjustments = pgTable(
+  "staff_attendance_adjustments",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    workDate: date("work_date").notNull(),
+    kind: text("kind").notNull().default("manual_hours"), // present | absent | half_day | manual_hours
+    hours: numeric("hours", { precision: 5, scale: 2 }).notNull().default("0"),
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => staff.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    unique("staff_attendance_adjustments_staff_date_uniq").on(t.staffId, t.workDate),
+    index("staff_attendance_adjustments_date_idx").on(t.workDate),
+  ]
+);
+
+// 3g. Monthly payroll runs — frozen once finalized so later tracking changes
+// cannot rewrite an issued payslip.
+export const staffPayrollRuns = pgTable(
+  "staff_payroll_runs",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    payrollMonth: text("payroll_month").notNull(), // YYYY-MM
+    status: text("status").notNull().default("draft"), // draft | finalized | paid
+    generatedBy: uuid("generated_by").references(() => staff.id, { onDelete: "set null" }),
+    generatedAt: timestamp("generated_at", { withTimezone: true }).defaultNow().notNull(),
+    finalizedAt: timestamp("finalized_at", { withTimezone: true }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    note: text("note"),
+    totals: jsonb("totals").$type<Record<string, number>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [unique("staff_payroll_runs_month_uniq").on(t.payrollMonth)]
+);
+
+// 3h. Frozen per-staff payroll lines (one per run + staffer).
+export const staffPayrollItems = pgTable(
+  "staff_payroll_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => staffPayrollRuns.id, { onDelete: "cascade" }),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    baseSalary: numeric("base_salary", { precision: 12, scale: 3 }).notNull().default("0"),
+    expectedHours: numeric("expected_hours", { precision: 7, scale: 2 }).notNull().default("0"),
+    workedHours: numeric("worked_hours", { precision: 7, scale: 2 }).notNull().default("0"),
+    paidLeaveHours: numeric("paid_leave_hours", { precision: 7, scale: 2 }).notNull().default("0"),
+    unpaidHours: numeric("unpaid_hours", { precision: 7, scale: 2 }).notNull().default("0"),
+    overtimeHours: numeric("overtime_hours", { precision: 7, scale: 2 }).notNull().default("0"),
+    hourlyRate: numeric("hourly_rate", { precision: 12, scale: 3 }).notNull().default("0"),
+    deduction: numeric("deduction", { precision: 12, scale: 3 }).notNull().default("0"),
+    overtimeAmount: numeric("overtime_amount", { precision: 12, scale: 3 }).notNull().default("0"),
+    netPay: numeric("net_pay", { precision: 12, scale: 3 }).notNull().default("0"),
+    breakdown: jsonb("breakdown").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    unique("staff_payroll_items_run_staff_uniq").on(t.runId, t.staffId),
+    index("staff_payroll_items_staff_idx").on(t.staffId),
+  ]
+);
+
+// 3i. Rate-limit counters (Postgres-backed so limits survive restarts and
 // work across processes; one row per key, fixed windows).
 export const rateLimits = pgTable("rate_limits", {
   key: text("key").primaryKey(),

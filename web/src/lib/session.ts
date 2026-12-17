@@ -6,6 +6,8 @@ export type OfficeSession = {
   role: string;
   name: string;
   email?: string;
+  // Set when an admin is viewing a staffer's dashboard (never count that time).
+  impersonatedBy?: string | null;
 };
 
 /**
@@ -18,7 +20,7 @@ export type OfficeSession = {
 export async function requireOffice(): Promise<OfficeSession | NextResponse> {
   const session = await auth();
   const user = session?.user as unknown as
-    | { id?: unknown; role?: unknown; name?: unknown; email?: unknown }
+    | { id?: unknown; role?: unknown; name?: unknown; email?: unknown; impersonatedBy?: unknown }
     | undefined;
   if (!user || typeof user.id !== "string" || typeof user.role !== "string") {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -28,6 +30,7 @@ export async function requireOffice(): Promise<OfficeSession | NextResponse> {
     role: user.role,
     name: typeof user.name === "string" ? user.name : "",
     email: typeof user.email === "string" ? user.email : undefined,
+    impersonatedBy: typeof user.impersonatedBy === "string" ? user.impersonatedBy : null,
   };
 }
 

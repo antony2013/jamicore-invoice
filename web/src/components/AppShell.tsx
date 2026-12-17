@@ -7,6 +7,7 @@ import { signOut } from "next-auth/react";
 import { FileText } from "lucide-react";
 import ImpersonationBanner from "@/components/ImpersonationBanner";
 import NotificationBell from "@/components/NotificationBell";
+import PresenceHeartbeat, { sendPresenceLeave } from "@/components/PresenceHeartbeat";
 
 export default function AppShell({
   role,
@@ -38,6 +39,7 @@ export default function AppShell({
           { href: "/admin/clients", label: "Clients" },
           { href: "/admin/billing", label: "Billing" },
           { href: "/admin/staff", label: "Staff" },
+          { href: "/admin/payroll", label: "Payroll" },
           { href: "/admin/reports", label: "Reports" },
           { href: "/admin/reports/trash", label: "Trash" },
           { href: "/admin/audit", label: "Audit log" },
@@ -46,6 +48,7 @@ export default function AppShell({
           { href: "/staff/dashboard", label: "Dashboard" },
           { href: "/staff/history", label: "History" },
           { href: "/staff/clients", label: "Client" },
+          { href: "/staff/salary", label: "Salary" },
         ]);
 
   // Payment content lives inside the client's Client Records section, so the
@@ -100,7 +103,10 @@ export default function AppShell({
           <br />
           <button
             type="button"
-            onClick={() => signOut({ callbackUrl: "/login" })}
+            onClick={() => {
+              if (role === "staff") sendPresenceLeave();
+              void signOut({ callbackUrl: "/login" });
+            }}
             className="text-left text-[13px] text-[#CBD5E1] hover:text-white"
           >
             Sign out
@@ -108,6 +114,7 @@ export default function AppShell({
         </div>
       </aside>
       <main className="dc-main">
+        {role === "staff" && <PresenceHeartbeat />}
         {role === "staff" && <ImpersonationBanner />}
         {hideHeader ? null : (
         <header className={`dc-header ${headerBrand ? "dc-topbar" : ""}`}>

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { requireAdmin } from "@/lib/session";
+import { getPresenceSummaries } from "@/lib/presence";
 
 /**
  * Per-staff workload counts for the admin view.
@@ -71,6 +72,27 @@ export async function GET() {
     }>;
     for (const r of clientRows) {
       if (stats[r.staffId]) stats[r.staffId].clients = Number(r.clients);
+    }
+
+    // Presence spans are stored separately from invoice queues; every account
+    // gets an entry even when it has no invoices or no tracked time yet.
+    const presence = await getPresenceSummaries();
+    const allStaff = await db.query.staff.findMany({ columns: { id: true } });
+    for (const row of allStaff) {
+      stats[row.id] ??= {
+        assigned: 0,
+        inProgress: 0,
+        verified: 0,
+        collected: 0,
+        disputed: 0,
+        total: 0,
+        clients: 0,
+      };
+      Object.assign(stats[row.id], presence[row.id] ?? {
+        onlineSecondsToday: 0,
+        onlineSecondsTotal: 0,
+        currentSessionStartedAt: null,
+      });
     }
 
     return NextResponse.json({ success: true, stats });
