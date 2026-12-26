@@ -322,6 +322,47 @@ export const staffPayrollItems = pgTable(
   ]
 );
 
+// 3h2. Manual payroll amount overrides per staff + month (like editable
+// Client Records lines). Null column = use the calculated amount.
+export const staffPayrollMonthEdits = pgTable(
+  "staff_payroll_month_edits",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    payrollMonth: text("payroll_month").notNull(), // YYYY-MM
+    baseSalaryOverride: numeric("base_salary_override", { precision: 12, scale: 3 }),
+    deductionOverride: numeric("deduction_override", { precision: 12, scale: 3 }),
+    overtimeAmountOverride: numeric("overtime_amount_override", { precision: 12, scale: 3 }),
+    updatedBy: uuid("updated_by").references(() => staff.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [unique("staff_payroll_month_edits_staff_month_uniq").on(t.staffId, t.payrollMonth)]
+);
+
+// 3h3. Extra payroll lines per staff + month (bonus, allowance, advance
+// recovery...). Kind: earning | deduction. Frozen into the run breakdown
+// at generate time.
+export const staffPayrollLines = pgTable(
+  "staff_payroll_lines",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    staffId: uuid("staff_id")
+      .notNull()
+      .references(() => staff.id, { onDelete: "cascade" }),
+    payrollMonth: text("payroll_month").notNull(), // YYYY-MM
+    kind: text("kind").notNull().default("earning"), // earning | deduction
+    description: text("description").notNull(),
+    amount: numeric("amount", { precision: 12, scale: 3 }).notNull().default("0"),
+    createdBy: uuid("created_by").references(() => staff.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [index("staff_payroll_lines_staff_month_idx").on(t.staffId, t.payrollMonth)]
+);
+
 // 3i. Rate-limit counters (Postgres-backed so limits survive restarts and
 // work across processes; one row per key, fixed windows).
 export const rateLimits = pgTable("rate_limits", {

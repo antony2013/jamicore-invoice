@@ -7,6 +7,8 @@ import {
   staffLeaveRequests,
   staffOffDays,
   staffPayrollItems,
+  staffPayrollLines,
+  staffPayrollMonthEdits,
   staffPayrollRuns,
   staffSalaryTerms,
 } from "@/db/schema";
@@ -223,6 +225,221 @@ export async function upsertSalaryTerm(staffId: string, input: SalaryTermInput, 
   return mapTerm(row);
 }
 
+// ------------------------------------------------- payroll month edits/lines
+// Manual, records-style edits on top of the calculated month amounts:
+// amount overrides (base / deduction / overtime) plus extra earning or
+// deduction lines (bonus, allowance, advance recovery...). Locked once the
+// month's run is finalized or paid.
+
+export const PAYROLL_LINE_KINDS = ["earning", "deduction"] as const;
+export type PayrollLineKind = (typeof PAYROLL_LINE_KINDS)[number];
+
+export function isPayrollLineKind(value: unknown): value is PayrollLineKind {
+  return typeof value === "string" && (PAYROLL_LINE_KINDS as readonly string[]).includes(value);
+}
+
+export type PayrollLine = {
+  id: string;
+  staffId: string;
+  month: string;
+  kind: PayrollLineKind;
+  description: string;
+  amount: number;
+  createdAt: string;
+};
+
+export type PayrollMonthEdit = {
+  baseSalaryOverride: number | null;
+  deductionOverride: number | null;
+  overtimeAmountOverride: number | null;
+};
+
+function mapPayrollLine(row: typeof staffPayrollLines.$inferSelect): PayrollLine {
+  return {
+    id: row.id,
+    staffId: row.staffId,
+    month: row.payrollMonth,
+    kind: isPayrollLineKind(row.kind) ? row.kind : "earning",
+    description: row.description,
+    amount: num(row.amount),
+    createdAt: new Date(row.createdAt).toISOString(),
+  };
+}
+
+export async function getPayrollLines(staffId: string, month: string): Promise<PayrollLine[]> {
+  monthBounds(month);
+  const rows = await db
+    .select()
+    .from(staffPayrollLines)
+    .where(and(eq(staffPayrollLines.staffId, staffId), eq(staffPayrollLines.payrollMonth, month)))
+    .orderBy(asc(staffPayrollLines.createdAt), asc(staffPayrollLines.id));
+  return rows.map(mapPayrollLine);
+}
+
+async function getMonthEditRow(staffId: string, month: string) {
+  const [row] = await db
+    .select()
+    .from(staffPayrollMonthEdits)
+    .where(and(eq(staffPayrollMonthEdits.staffId, staffId), eq(staffPayrollMonthEdits.payrollMonth, month)))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function getPayrollRunStatus(month: string): Promise<string | null> {
+  const [run] = await db
+    .select({ status: staffPayrollRuns.status })
+    .from(staffPayrollRuns)
+    .where(eq(staffPayrollRuns.payrollMonth, month))
+    .limit(1);
+  return run?.status ?? null;
+}
+
+/** Finalized/paid runs freeze the month — edits are rejected. */
+export async function assertPayrollMonthEditable(month: string) {
+  const status = await getPayrollRunStatus(month);
+  if (status && status !== "draft") {
+    throw new ConflictError(`Payroll ${month} is ${status} — amounts are frozen.`);
+  }
+  return status;
+}
+
+export async function getPayrollMonthData(staffId: string, month: string) {
+  monthBounds(month);
+  const [editRow, lines, runStatus] = await Promise.all([
+    getMonthEditRow(staffId, month),
+    getPayrollLines(staffId, month),
+    getPayrollRunStatus(month),
+  ]);
+  const edit: PayrollMonthEdit | null = editRow
+    ? {
+        baseSalaryOverride: editRow.baseSalaryOverride != null ? num(editRow.baseSalaryOverride) : null,
+        deductionOverride: editRow.deductionOverride != null ? num(editRow.deductionOverride) : null,
+        overtimeAmountOverride:
+          editRow.overtimeAmountOverride != null ? num(editRow.overtimeAmountOverride) : null,
+      }
+    : null;
+  return {
+    month,
+    edit,
+    lines,
+    locked: Boolean(runStatus && runStatus !== "draft"),
+    runStatus: runStatus ?? "none",
+  };
+}
+
+function validateOverrideAmount(value: number | null | undefined, label: string): number | null {
+  if (value === undefined || value === null) return null;
+  if (!Number.isFinite(value) || value < 0) throw new BadRequestError(`${label} cannot be negative.`);
+  return round(value, 3);
+}
+
+export async function upsertPayrollMonthEdit(
+  staffId: string,
+  month: string,
+  input: PayrollMonthEdit,
+  actorId: string
+): Promise<PayrollMonthEdit> {
+  monthBounds(month);
+  await assertPayrollMonthEditable(month);
+  const values = {
+    baseSalaryOverride: validateOverrideAmount(input.baseSalaryOverride, "Base salary"),
+    deductionOverride: validateOverrideAmount(input.deductionOverride, "Deduction"),
+    overtimeAmountOverride: validateOverrideAmount(input.overtimeAmountOverride, "Overtime pay"),
+  };
+  const [row] = await db
+    .insert(staffPayrollMonthEdits)
+    .values({
+      staffId,
+      payrollMonth: month,
+      baseSalaryOverride: values.baseSalaryOverride != null ? String(values.baseSalaryOverride) : null,
+      deductionOverride: values.deductionOverride != null ? String(values.deductionOverride) : null,
+      overtimeAmountOverride:
+        values.overtimeAmountOverride != null ? String(values.overtimeAmountOverride) : null,
+      updatedBy: actorId,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [staffPayrollMonthEdits.staffId, staffPayrollMonthEdits.payrollMonth],
+      set: {
+        baseSalaryOverride: values.baseSalaryOverride != null ? String(values.baseSalaryOverride) : null,
+        deductionOverride: values.deductionOverride != null ? String(values.deductionOverride) : null,
+        overtimeAmountOverride:
+          values.overtimeAmountOverride != null ? String(values.overtimeAmountOverride) : null,
+        updatedBy: actorId,
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+  return {
+    baseSalaryOverride: row.baseSalaryOverride != null ? num(row.baseSalaryOverride) : null,
+    deductionOverride: row.deductionOverride != null ? num(row.deductionOverride) : null,
+    overtimeAmountOverride: row.overtimeAmountOverride != null ? num(row.overtimeAmountOverride) : null,
+  };
+}
+
+function validateLineInput(input: { kind: string; description: string; amount: number }) {
+  if (!isPayrollLineKind(input.kind)) throw new BadRequestError("Line type must be earning or deduction.");
+  const description = input.description?.trim() ?? "";
+  if (!description) throw new BadRequestError("Description is required.");
+  if (description.length > 200) throw new BadRequestError("Description is too long.");
+  if (!Number.isFinite(input.amount) || input.amount < 0) {
+    throw new BadRequestError("Amount cannot be negative.");
+  }
+  return { kind: input.kind, description, amount: round(input.amount, 3) };
+}
+
+export async function createPayrollLine(
+  staffId: string,
+  month: string,
+  input: { kind: string; description: string; amount: number },
+  actorId: string
+): Promise<PayrollLine> {
+  monthBounds(month);
+  await assertPayrollMonthEditable(month);
+  const clean = validateLineInput(input);
+  const [row] = await db
+    .insert(staffPayrollLines)
+    .values({
+      staffId,
+      payrollMonth: month,
+      kind: clean.kind,
+      description: clean.description,
+      amount: String(clean.amount),
+      createdBy: actorId,
+    })
+    .returning();
+  return mapPayrollLine(row);
+}
+
+async function loadOwnedLine(staffId: string, lineId: string) {
+  const [row] = await db.select().from(staffPayrollLines).where(eq(staffPayrollLines.id, lineId)).limit(1);
+  if (!row || row.staffId !== staffId) throw new NotFoundError("Payroll line not found");
+  return row;
+}
+
+export async function updatePayrollLine(
+  staffId: string,
+  lineId: string,
+  input: { kind: string; description: string; amount: number }
+): Promise<PayrollLine> {
+  const existing = await loadOwnedLine(staffId, lineId);
+  await assertPayrollMonthEditable(existing.payrollMonth);
+  const clean = validateLineInput(input);
+  const [row] = await db
+    .update(staffPayrollLines)
+    .set({ kind: clean.kind, description: clean.description, amount: String(clean.amount), updatedAt: new Date() })
+    .where(eq(staffPayrollLines.id, lineId))
+    .returning();
+  return mapPayrollLine(row);
+}
+
+export async function deletePayrollLine(staffId: string, lineId: string): Promise<string> {
+  const existing = await loadOwnedLine(staffId, lineId);
+  await assertPayrollMonthEditable(existing.payrollMonth);
+  await db.delete(staffPayrollLines).where(eq(staffPayrollLines.id, lineId));
+  return existing.payrollMonth;
+}
+
 // ------------------------------------------------------------------ off days
 
 export type OffDayRow = {
@@ -348,6 +565,10 @@ export type AttendanceSummary = {
   baseSalary: number;
   netPay: number;
   currency: SalaryCurrency;
+  extrasEarning: number;
+  extrasDeduction: number;
+  payrollLines: PayrollLine[];
+  overrides: PayrollMonthEdit | null;
   term: SalaryTerm | null;
 };
 
@@ -518,9 +739,38 @@ export async function getAttendanceMonth(staffId: string, month: string): Promis
   const hourlyRate = expectedHours > 0 ? round(baseSalary / expectedHours, 3) : 0;
   const targetHours = Math.max(0, expectedHours - paidLeaveHours);
   const overtimeHours = round(Math.max(0, workedHours - targetHours), 2);
-  const deduction = round(unpaidHours * hourlyRate, 3);
-  const overtimeAmount = round(overtimeHours * hourlyRate * (term?.overtimeMultiplier ?? 1), 3);
-  const netPay = round(Math.max(0, baseSalary - deduction + overtimeAmount), 3);
+  const calculatedDeduction = round(unpaidHours * hourlyRate, 3);
+  const calculatedOvertime = round(overtimeHours * hourlyRate * (term?.overtimeMultiplier ?? 1), 3);
+
+  // Manual month edits (records-style): amount overrides + extra lines.
+  const [editRow, payrollLines] = await Promise.all([
+    getMonthEditRow(staffId, month),
+    getPayrollLines(staffId, month),
+  ]);
+  const overrides: PayrollMonthEdit | null = editRow
+    ? {
+        baseSalaryOverride: editRow.baseSalaryOverride != null ? num(editRow.baseSalaryOverride) : null,
+        deductionOverride: editRow.deductionOverride != null ? num(editRow.deductionOverride) : null,
+        overtimeAmountOverride:
+          editRow.overtimeAmountOverride != null ? num(editRow.overtimeAmountOverride) : null,
+      }
+    : null;
+  const extrasEarning = round(
+    payrollLines.filter((l) => l.kind === "earning").reduce((sum, l) => sum + l.amount, 0),
+    3
+  );
+  const extrasDeduction = round(
+    payrollLines.filter((l) => l.kind === "deduction").reduce((sum, l) => sum + l.amount, 0),
+    3
+  );
+
+  const finalBaseSalary = overrides?.baseSalaryOverride ?? baseSalary;
+  const deduction = overrides?.deductionOverride ?? calculatedDeduction;
+  const overtimeAmount = overrides?.overtimeAmountOverride ?? calculatedOvertime;
+  const netPay = round(
+    Math.max(0, finalBaseSalary - deduction + overtimeAmount + extrasEarning - extrasDeduction),
+    3
+  );
 
   return {
     month,
@@ -535,9 +785,13 @@ export async function getAttendanceMonth(staffId: string, month: string): Promis
       hourlyRate,
       deduction,
       overtimeAmount,
-      baseSalary,
+      baseSalary: finalBaseSalary,
       netPay,
       currency: term?.currency ?? "KWD",
+      extrasEarning,
+      extrasDeduction,
+      payrollLines,
+      overrides,
       term,
     },
   };
@@ -777,6 +1031,9 @@ export type PayrollItem = {
   overtimeAmount: number;
   netPay: number;
   expectedDays?: number;
+  extrasEarning?: number;
+  extrasDeduction?: number;
+  lines?: Array<{ kind: PayrollLineKind; description: string; amount: number }>;
 };
 
 export type PayrollRun = {
@@ -830,6 +1087,13 @@ export async function buildPayrollPreview(month: string): Promise<PayrollItem[]>
       overtimeAmount: attendance.summary.overtimeAmount,
       netPay: attendance.summary.netPay,
       expectedDays: attendance.summary.expectedDays,
+      extrasEarning: attendance.summary.extrasEarning,
+      extrasDeduction: attendance.summary.extrasDeduction,
+      lines: attendance.summary.payrollLines.map((l) => ({
+        kind: l.kind,
+        description: l.description,
+        amount: l.amount,
+      })),
     });
   }
   return items;
@@ -975,7 +1239,13 @@ export async function generatePayrollRun(month: string, actorId: string): Promis
           deduction: String(item.deduction),
           overtimeAmount: String(item.overtimeAmount),
           netPay: String(item.netPay),
-          breakdown: { hasTerms: item.hasTerms, expectedDays: item.expectedDays ?? 0 },
+          breakdown: {
+            hasTerms: item.hasTerms,
+            expectedDays: item.expectedDays ?? 0,
+            extrasEarning: item.extrasEarning ?? 0,
+            extrasDeduction: item.extrasDeduction ?? 0,
+            lines: item.lines ?? [],
+          },
         }))
       );
     }
@@ -1012,6 +1282,19 @@ export async function setPayrollStatus(
   return loadRun(row);
 }
 
+function parseBreakdownLines(
+  breakdown: Record<string, unknown> | null | undefined
+): Array<{ kind: PayrollLineKind; description: string; amount: number }> {
+  const raw = breakdown?.lines;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((entry) => {
+    if (!entry || typeof entry !== "object") return [];
+    const line = entry as { kind?: unknown; description?: unknown; amount?: unknown };
+    if (!isPayrollLineKind(line.kind) || typeof line.description !== "string") return [];
+    return [{ kind: line.kind, description: line.description, amount: num(line.amount) }];
+  });
+}
+
 /** Payslip history for one staffer (staff self-service view). */
 export async function getStaffPayslips(staffId: string, limit = 24) {
   const rows = await db
@@ -1025,8 +1308,17 @@ export async function getStaffPayslips(staffId: string, limit = 24) {
     runId: run.id,
     month: run.payrollMonth,
     status: run.status,
+    lines: parseBreakdownLines(item.breakdown),
+    extrasEarning: num((item.breakdown as { extrasEarning?: unknown } | null)?.extrasEarning),
+    extrasDeduction: num((item.breakdown as { extrasDeduction?: unknown } | null)?.extrasDeduction),
     baseSalary: num(item.baseSalary),
     currency: isSalaryCurrency(item.currency) ? item.currency : "KWD",
+    expectedHours: num(item.expectedHours),
+    workedHours: num(item.workedHours),
+    paidLeaveHours: num(item.paidLeaveHours),
+    unpaidHours: num(item.unpaidHours),
+    overtimeHours: num(item.overtimeHours),
+    hourlyRate: num(item.hourlyRate),
     netPay: num(item.netPay),
     deduction: num(item.deduction),
     overtimeAmount: num(item.overtimeAmount),
