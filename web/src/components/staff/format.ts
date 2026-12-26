@@ -1,7 +1,44 @@
 export const KWD = "KWD";
+export const IND = "IND";
+
+export type StaffCurrency = "KWD" | "IND";
+export const STAFF_CURRENCIES: StaffCurrency[] = ["KWD", "IND"];
+
+export const EMPLOYMENT_TYPE_LABELS: Record<string, string> = {
+  regular: "Regular",
+  freelancing: "Freelancing",
+};
+
+export const COUNTRIES = [
+  "Kuwait",
+  "India",
+  "Sri Lanka",
+  "United Arab Emirates",
+  "Oman",
+  "Qatar",
+  "Saudi Arabia",
+  "Bahrain",
+  "Bangladesh",
+  "Pakistan",
+  "Philippines",
+  "Nepal",
+  "United Kingdom",
+  "United States",
+  "Other",
+] as const;
 
 export function kwd(value: number | string | null | undefined): string {
   return (Number(value) || 0).toFixed(3);
+}
+
+/** Money in the staff member's salary currency (KWD: 3 decimals, IND: 2). */
+export function moneyFor(value: number | string | null | undefined, currency?: string | null): string {
+  const n = Number(value) || 0;
+  return currency === IND ? n.toFixed(2) : n.toFixed(3);
+}
+
+export function currencyOf(value?: string | null): StaffCurrency {
+  return value === IND ? IND : KWD;
 }
 
 export function hoursLabel(value: number | string | null | undefined): string {

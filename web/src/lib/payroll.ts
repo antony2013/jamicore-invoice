@@ -76,10 +76,28 @@ function num(value: unknown): number {
 
 // ------------------------------------------------------------------- salary
 
+export const SALARY_CURRENCIES = ["KWD", "IND"] as const;
+export type SalaryCurrency = (typeof SALARY_CURRENCIES)[number];
+
+export const EMPLOYMENT_TYPES = ["regular", "freelancing"] as const;
+export type EmploymentType = (typeof EMPLOYMENT_TYPES)[number];
+
+export function isSalaryCurrency(value: unknown): value is SalaryCurrency {
+  return typeof value === "string" && (SALARY_CURRENCIES as readonly string[]).includes(value);
+}
+
+export function isEmploymentType(value: unknown): value is EmploymentType {
+  return typeof value === "string" && (EMPLOYMENT_TYPES as readonly string[]).includes(value);
+}
+
 export type SalaryTerm = {
   id: string;
   staffId: string;
   baseSalary: number;
+  currency: SalaryCurrency;
+  joiningDate: string | null;
+  country: string | null;
+  employmentType: EmploymentType;
   dailyHours: number;
   offDaysPerWeek: number;
   overtimeMultiplier: number;
@@ -93,6 +111,10 @@ function mapTerm(row: typeof staffSalaryTerms.$inferSelect): SalaryTerm {
     id: row.id,
     staffId: row.staffId,
     baseSalary: num(row.baseSalary),
+    currency: isSalaryCurrency(row.currency) ? row.currency : "KWD",
+    joiningDate: row.joiningDate ?? null,
+    country: row.country ?? null,
+    employmentType: isEmploymentType(row.employmentType) ? row.employmentType : "regular",
     dailyHours: num(row.dailyHours),
     offDaysPerWeek: row.offDaysPerWeek,
     overtimeMultiplier: num(row.overtimeMultiplier),
@@ -125,47 +147,76 @@ export async function getSalaryTermForMonth(staffId: string, month: string): Pro
 
 export type SalaryTermInput = {
   baseSalary: number;
-  dailyHours: number;
-  offDaysPerWeek: number;
-  overtimeMultiplier: number;
-  effectiveFrom: string;
+  currency: SalaryCurrency;
+  joiningDate: string;
+  country: string;
+  employmentType: EmploymentType;
+  dailyHours?: number;
+  offDaysPerWeek?: number;
+  overtimeMultiplier?: number;
+  effectiveFrom?: string;
   note?: string | null;
 };
 
 export async function upsertSalaryTerm(staffId: string, input: SalaryTermInput, actorId: string) {
   const [existingStaff] = await db.select({ id: staff.id }).from(staff).where(eq(staff.id, staffId)).limit(1);
   if (!existingStaff) throw new NotFoundError("Staff member not found");
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.effectiveFrom)) {
+  // Mandatory profile fields.
+  if (!isSalaryCurrency(input.currency)) throw new BadRequestError("Select a salary currency (KWD or IND).");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.joiningDate)) {
+    throw new BadRequestError("Joining date is required (YYYY-MM-DD).");
+  }
+  if (!input.country?.trim()) throw new BadRequestError("Country is required.");
+  if (!isEmploymentType(input.employmentType)) {
+    throw new BadRequestError("Select employment type (Regular or Freelancing).");
+  }
+  if (!Number.isFinite(input.baseSalary) || input.baseSalary < 0) {
+    throw new BadRequestError("Base salary is required and cannot be negative.");
+  }
+  // Optional schedule fields fall back to defaults.
+  const dailyHours = input.dailyHours ?? 9;
+  const offDaysPerWeek = input.offDaysPerWeek ?? 1;
+  const overtimeMultiplier = input.overtimeMultiplier ?? 1;
+  const effectiveFrom = input.effectiveFrom?.trim() ? input.effectiveFrom : input.joiningDate;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveFrom)) {
     throw new BadRequestError("Effective date must be YYYY-MM-DD.");
   }
-  if (input.baseSalary < 0) throw new BadRequestError("Base salary cannot be negative.");
-  if (input.dailyHours <= 0 || input.dailyHours > 24) throw new BadRequestError("Daily hours must be between 0 and 24.");
-  if (input.offDaysPerWeek < 0 || input.offDaysPerWeek > 7) throw new BadRequestError("Off days per week must be 0–7.");
-  if (input.overtimeMultiplier < 0 || input.overtimeMultiplier > 10) {
+  if (dailyHours <= 0 || dailyHours > 24) throw new BadRequestError("Daily hours must be between 0 and 24.");
+  if (offDaysPerWeek < 0 || offDaysPerWeek > 7) throw new BadRequestError("Off days per week must be 0–7.");
+  if (overtimeMultiplier < 0 || overtimeMultiplier > 10) {
     throw new BadRequestError("Overtime multiplier must be between 0 and 10.");
   }
 
+  const values = {
+    staffId,
+    baseSalary: String(round(input.baseSalary, 3)),
+    currency: input.currency,
+    joiningDate: input.joiningDate,
+    country: input.country.trim(),
+    employmentType: input.employmentType,
+    dailyHours: String(round(dailyHours, 2)),
+    offDaysPerWeek: Math.trunc(offDaysPerWeek),
+    overtimeMultiplier: String(round(overtimeMultiplier, 2)),
+    effectiveFrom,
+    note: input.note?.trim() || null,
+    createdBy: actorId,
+  };
   const [row] = await db
     .insert(staffSalaryTerms)
-    .values({
-      staffId,
-      baseSalary: String(round(input.baseSalary, 3)),
-      dailyHours: String(round(input.dailyHours, 2)),
-      offDaysPerWeek: Math.trunc(input.offDaysPerWeek),
-      overtimeMultiplier: String(round(input.overtimeMultiplier, 2)),
-      effectiveFrom: input.effectiveFrom,
-      note: input.note?.trim() || null,
-      createdBy: actorId,
-    })
+    .values(values)
     .onConflictDoUpdate({
       target: [staffSalaryTerms.staffId, staffSalaryTerms.effectiveFrom],
       set: {
-        baseSalary: String(round(input.baseSalary, 3)),
-        dailyHours: String(round(input.dailyHours, 2)),
-        offDaysPerWeek: Math.trunc(input.offDaysPerWeek),
-        overtimeMultiplier: String(round(input.overtimeMultiplier, 2)),
-        note: input.note?.trim() || null,
-        createdBy: actorId,
+        baseSalary: values.baseSalary,
+        currency: values.currency,
+        joiningDate: values.joiningDate,
+        country: values.country,
+        employmentType: values.employmentType,
+        dailyHours: values.dailyHours,
+        offDaysPerWeek: values.offDaysPerWeek,
+        overtimeMultiplier: values.overtimeMultiplier,
+        note: values.note,
+        createdBy: values.createdBy,
       },
     })
     .returning();
@@ -296,6 +347,7 @@ export type AttendanceSummary = {
   overtimeAmount: number;
   baseSalary: number;
   netPay: number;
+  currency: SalaryCurrency;
   term: SalaryTerm | null;
 };
 
@@ -485,6 +537,7 @@ export async function getAttendanceMonth(staffId: string, month: string): Promis
       overtimeAmount,
       baseSalary,
       netPay,
+      currency: term?.currency ?? "KWD",
       term,
     },
   };
@@ -713,6 +766,7 @@ export type PayrollItem = {
   isActive: boolean;
   hasTerms: boolean;
   baseSalary: number;
+  currency: SalaryCurrency;
   expectedHours: number;
   workedHours: number;
   paidLeaveHours: number;
@@ -765,6 +819,7 @@ export async function buildPayrollPreview(month: string): Promise<PayrollItem[]>
       isActive: person.isActive,
       hasTerms: !!term,
       baseSalary: attendance.summary.baseSalary,
+      currency: attendance.summary.currency,
       expectedHours: attendance.summary.expectedHours,
       workedHours: attendance.summary.workedHours,
       paidLeaveHours: attendance.summary.paidLeaveHours,
@@ -817,6 +872,7 @@ function mapPayrollItem(row: typeof staffPayrollItems.$inferSelect, person?: { n
     isActive: person?.isActive ?? true,
     hasTerms: num(row.baseSalary) > 0 || num(row.expectedHours) > 0,
     baseSalary: num(row.baseSalary),
+    currency: isSalaryCurrency(row.currency) ? row.currency : "KWD",
     expectedHours: num(row.expectedHours),
     workedHours: num(row.workedHours),
     paidLeaveHours: num(row.paidLeaveHours),
@@ -909,6 +965,7 @@ export async function generatePayrollRun(month: string, actorId: string): Promis
           runId,
           staffId: item.staffId,
           baseSalary: String(item.baseSalary),
+          currency: item.currency,
           expectedHours: String(item.expectedHours),
           workedHours: String(item.workedHours),
           paidLeaveHours: String(item.paidLeaveHours),
@@ -969,6 +1026,7 @@ export async function getStaffPayslips(staffId: string, limit = 24) {
     month: run.payrollMonth,
     status: run.status,
     baseSalary: num(item.baseSalary),
+    currency: isSalaryCurrency(item.currency) ? item.currency : "KWD",
     netPay: num(item.netPay),
     deduction: num(item.deduction),
     overtimeAmount: num(item.overtimeAmount),

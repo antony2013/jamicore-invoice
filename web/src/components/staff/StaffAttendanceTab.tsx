@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { KWD, WEEKDAYS, currentMonthStr, generateRotationDates, hoursLabel, kwd } from "@/components/staff/format";
+import { WEEKDAYS, currencyOf, currentMonthStr, generateRotationDates, hoursLabel, moneyFor } from "@/components/staff/format";
 
 type Adjustment = { kind: string; hours: number; note: string | null };
 
@@ -32,7 +32,8 @@ type AttendanceSummary = {
   overtimeAmount: number;
   baseSalary: number;
   netPay: number;
-  term: { dailyHours: number; offDaysPerWeek: number; overtimeMultiplier: number } | null;
+  currency: string;
+  term: { dailyHours: number; offDaysPerWeek: number; overtimeMultiplier: number; currency?: string } | null;
 };
 
 type OffDayRow = { id: string; staffId: string | null; offDate: string; kind: string; note: string | null };
@@ -193,8 +194,8 @@ export default function StaffAttendanceTab({ staffId }: { staffId: string }) {
         { label: "Paid leave", value: `${hoursLabel(summary.paidLeaveHours)} h`, tone: "text-sky-700" },
         { label: "Unpaid hours", value: `${hoursLabel(summary.unpaidHours)} h`, tone: "text-amber-600" },
         { label: "Overtime", value: `${hoursLabel(summary.overtimeHours)} h`, tone: "text-blue-700" },
-        { label: "Deduction", value: `${kwd(summary.deduction)} ${KWD}`, tone: "text-red-700" },
-        { label: "Net pay (preview)", value: `${kwd(summary.netPay)} ${KWD}`, tone: "text-slate-900" },
+        { label: "Deduction", value: `${moneyFor(summary.deduction, summary.currency)} ${currencyOf(summary.currency)}`, tone: "text-red-700" },
+        { label: "Net pay (preview)", value: `${moneyFor(summary.netPay, summary.currency)} ${currencyOf(summary.currency)}`, tone: "text-slate-900" },
       ]
     : [];
 
@@ -218,7 +219,7 @@ export default function StaffAttendanceTab({ staffId }: { staffId: string }) {
         </div>
         <div className="text-[11px] text-slate-500">
           {summary?.term
-            ? `${summary.term.dailyHours} h/day · OT × ${summary.term.overtimeMultiplier} · hourly ${kwd(summary.hourlyRate)} ${KWD}`
+            ? `${summary.term.dailyHours} h/day · OT × ${summary.term.overtimeMultiplier} · hourly ${moneyFor(summary.hourlyRate, summary.currency)} ${currencyOf(summary.currency)}`
             : "No salary terms for this month — hours are tracked, pay is 0."}
         </div>
         <div className="ml-auto text-[11px] text-slate-500">

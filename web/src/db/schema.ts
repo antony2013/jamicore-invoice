@@ -176,6 +176,10 @@ export const staffSalaryTerms = pgTable(
       .notNull()
       .references(() => staff.id, { onDelete: "cascade" }),
     baseSalary: numeric("base_salary", { precision: 12, scale: 3 }).notNull().default("0"),
+    currency: text("currency").notNull().default("KWD"), // KWD | IND
+    joiningDate: date("joining_date"),
+    country: text("country"),
+    employmentType: text("employment_type").notNull().default("regular"), // regular | freelancing
     dailyHours: numeric("daily_hours", { precision: 4, scale: 2 }).notNull().default("9"),
     offDaysPerWeek: integer("off_days_per_week").notNull().default(1),
     overtimeMultiplier: numeric("overtime_multiplier", { precision: 4, scale: 2 })
@@ -299,6 +303,7 @@ export const staffPayrollItems = pgTable(
       .notNull()
       .references(() => staff.id, { onDelete: "cascade" }),
     baseSalary: numeric("base_salary", { precision: 12, scale: 3 }).notNull().default("0"),
+    currency: text("currency").notNull().default("KWD"), // salary currency frozen at generate time
     expectedHours: numeric("expected_hours", { precision: 7, scale: 2 }).notNull().default("0"),
     workedHours: numeric("worked_hours", { precision: 7, scale: 2 }).notNull().default("0"),
     paidLeaveHours: numeric("paid_leave_hours", { precision: 7, scale: 2 }).notNull().default("0"),

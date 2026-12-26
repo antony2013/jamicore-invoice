@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import AppShell from "@/components/AppShell";
-import { KWD, WEEKDAYS, currentMonthStr, hoursLabel, kwd, todayStr } from "@/components/staff/format";
+import { WEEKDAYS, currencyOf, currentMonthStr, hoursLabel, moneyFor, todayStr } from "@/components/staff/format";
 
 type AttendanceDay = {
   date: string;
@@ -29,7 +29,8 @@ type Summary = {
   overtimeAmount: number;
   baseSalary: number;
   netPay: number;
-  term: { dailyHours: number; overtimeMultiplier: number } | null;
+  currency: string;
+  term: { dailyHours: number; overtimeMultiplier: number; currency?: string } | null;
 };
 
 type LeaveRequest = {
@@ -57,6 +58,7 @@ type Payslip = {
   runId: string;
   month: string;
   status: string;
+  currency: string;
   baseSalary: number;
   netPay: number;
   deduction: number;
@@ -179,15 +181,15 @@ export default function StaffSalaryPage() {
   const cards = summary
     ? [
         {
-          label: `Base salary (${KWD})`,
-          value: summary.term ? kwd(summary.baseSalary) : "Not set",
+          label: `Base salary (${currencyOf(summary.currency)})`,
+          value: summary.term ? moneyFor(summary.baseSalary, summary.currency) : "Not set",
           tone: "text-slate-900",
         },
         { label: "Expected hours", value: `${hoursLabel(summary.expectedHours)} h`, tone: "text-slate-900" },
         { label: "Worked hours", value: `${hoursLabel(summary.workedHours)} h`, tone: "text-emerald-700" },
         { label: "Overtime", value: `${hoursLabel(summary.overtimeHours)} h`, tone: "text-blue-700" },
-        { label: `Deduction (${KWD})`, value: kwd(summary.deduction), tone: "text-red-700" },
-        { label: `Estimated net pay (${KWD})`, value: kwd(summary.netPay), tone: "text-slate-900" },
+        { label: `Deduction (${currencyOf(summary.currency)})`, value: moneyFor(summary.deduction, summary.currency), tone: "text-red-700" },
+        { label: `Estimated net pay (${currencyOf(summary.currency)})`, value: moneyFor(summary.netPay, summary.currency), tone: "text-slate-900" },
         { label: "Annual leave left", value: `${hoursLabel(annualLeft)} d`, tone: "text-sky-700" },
         { label: "Sick leave left", value: `${hoursLabel(sickLeft)} d`, tone: "text-sky-700" },
       ]
@@ -398,7 +400,7 @@ export default function StaffSalaryPage() {
               <thead className="text-[10px] uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="py-1 text-left">Month</th>
-                  <th className="py-1 text-right">Base ({KWD})</th>
+                  <th className="py-1 text-right">Base</th>
                   <th className="py-1 text-right">Deduction</th>
                   <th className="py-1 text-right">Overtime</th>
                   <th className="py-1 text-right">Net pay</th>
@@ -409,10 +411,10 @@ export default function StaffSalaryPage() {
                 {data.payslips.map((p) => (
                   <tr key={`${p.runId}-${p.month}`}>
                     <td className="py-1.5 font-medium text-slate-800">{p.month}</td>
-                    <td className="py-1.5 text-right">{kwd(p.baseSalary)}</td>
-                    <td className="py-1.5 text-right text-red-700">{kwd(p.deduction)}</td>
-                    <td className="py-1.5 text-right text-blue-700">{kwd(p.overtimeAmount)}</td>
-                    <td className="py-1.5 text-right font-bold text-slate-900">{kwd(p.netPay)}</td>
+                    <td className="py-1.5 text-right whitespace-nowrap">{moneyFor(p.baseSalary, p.currency)} {currencyOf(p.currency)}</td>
+                    <td className="py-1.5 text-right text-red-700 whitespace-nowrap">{moneyFor(p.deduction, p.currency)} {currencyOf(p.currency)}</td>
+                    <td className="py-1.5 text-right text-blue-700 whitespace-nowrap">{moneyFor(p.overtimeAmount, p.currency)} {currencyOf(p.currency)}</td>
+                    <td className="py-1.5 text-right font-bold text-slate-900 whitespace-nowrap">{moneyFor(p.netPay, p.currency)} {currencyOf(p.currency)}</td>
                     <td className="py-1.5 pl-3">
                       <span className="inline-block rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase text-blue-700">
                         {p.status}

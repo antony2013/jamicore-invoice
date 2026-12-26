@@ -39,7 +39,6 @@ export default function AppShell({
           { href: "/admin/clients", label: "Clients" },
           { href: "/admin/billing", label: "Billing" },
           { href: "/admin/staff", label: "Staff" },
-          { href: "/admin/payroll", label: "Payroll" },
           { href: "/admin/reports", label: "Reports" },
           { href: "/admin/reports/trash", label: "Trash" },
           { href: "/admin/audit", label: "Audit log" },
